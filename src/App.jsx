@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from "react";
 
-const STORAGE_CODES_KEY = "resalat_alquran_issued_codes_v3";
-const STORAGE_LESSONS_KEY = "resalat_alquran_lessons_v3";
-const STORAGE_STUDENTS_KEY = "resalat_alquran_students_v3";
+const STORAGE_CODES_KEY = "resalat_alquran_issued_codes_v5";
+const STORAGE_LESSONS_KEY = "resalat_alquran_lessons_v5";
+const STORAGE_NOTIFS_KEY = "resalat_alquran_notifications_v5";
 
 // كلمات السر الخاصة بالمدير
 const MANAGER_PASSWORDS = ["ADMIN-2026", "ADMIN-2026-B"];
 
-// رابط زوم افتراضي في حال عدم وضع رابط مخصص للحصة
+// رابط زوم افتراضي في حال عدم وضع رابط غرفة مخصص (يمكن تغييره)
 const DEFAULT_ZOOM_URL = "https://zoom.us/join";
+
+const DURATION_OPTIONS = [
+  30, 45, 60, 75, 90, 105, 120, 150, 180, 200,
+];
 
 const memberRoles = ["المعلم", "الطالب", "ولي الأمر"];
 
@@ -19,10 +23,26 @@ function generateRandomCode(role) {
   return `${prefix}-${num}`;
 }
 
+function makeSharedRoomUrl(baseZoom, teacherEmail, studentEmail) {
+  const cleanBase = (baseZoom && baseZoom.trim()) || DEFAULT_ZOOM_URL;
+  const pairKey = `${(teacherEmail || "").trim().toLowerCase()}__${(
+    studentEmail || ""
+  )
+    .trim()
+    .toLowerCase()}`;
+  const sep = cleanBase.includes("?") ? "&" : "?";
+  const params = new URLSearchParams();
+  if (teacherEmail) params.set("teacher", teacherEmail.trim());
+  if (studentEmail) params.set("student", studentEmail.trim());
+  if (pairKey !== "__") params.set("room", pairKey);
+  const q = params.toString();
+  return q ? `${cleanBase}${sep}${q}` : cleanBase;
+}
+
 export default function App() {
-  const [students, setStudents] = useState(() => {
+  const [issuedCodes, setIssuedCodes] = useState(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_STUDENTS_KEY);
+      const saved = localStorage.getItem(STORAGE_CODES_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
@@ -46,9 +66,9 @@ export default function App() {
     return [];
   });
 
-  const [issuedCodes, setIssuedCodes] = useState(() => {
+  const [notifications, setNotifications] = useState(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_CODES_KEY);
+      const saved = localStorage.getItem(STORAGE_NOTIFS_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
@@ -61,11 +81,11 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_STUDENTS_KEY, JSON.stringify(students));
+      localStorage.setItem(STORAGE_CODES_KEY, JSON.stringify(issuedCodes));
     } catch {
       // تجاهل
     }
-  }, [students]);
+  }, [issuedCodes]);
 
   useEffect(() => {
     try {
@@ -77,55 +97,56 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_CODES_KEY, JSON.stringify(issuedCodes));
+      localStorage.setItem(STORAGE_NOTIFS_KEY, JSON.stringify(notifications));
     } catch {
       // تجاهل
     }
-  }, [issuedCodes]);
+  }, [notifications]);
 
   // الدخول
   const [loginMode, setLoginMode] = useState("المدير");
   const [secretInput, setSecretInput] = useState("");
+  const [memberEmailInput, setMemberEmailInput] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [currentUser, setCurrentUser] = useState(null);
 
-  // التنقل
+  // التنقل واللوحات
   const [activeNav, setActiveNav] = useState("لوحة المعلومات");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [statusBanner, setStatusBanner] = useState("");
 
+  // نافذة التفاصيل
+  const [detailsLesson, setDetailsLesson] = useState(null);
+
+  // قائمة إجراءات أخرى المفتوحة لدرس معين
+  const [openOtherMenuId, setOpenOtherMenuId] = useState(null);
+
   // نافذة تسجيل الواجب
-  const [homeworkModalLesson, setHomeworkModalLesson] = useState(null);
-  const [homeworkText, setHomeworkText] = useState("");
-  const [studentEmailDraft, setStudentEmailDraft] = useState("");
+  const [homeworkLesson, setHomeworkLesson] = useState(null);
+  const [hwTab, setHwTab] = useState("الجديد");
+  const [hwNewText, setHwNewText] = useState("");
+  const [hwReviewText, setHwReviewText] = useState("");
+  const [hwTajweedText, setHwTajweedText] = useState("");
+  const [hwDurationMinutes, setHwDurationMinutes] = useState(60);
+  const [hwStudentEmail, setHwStudentEmail] = useState("");
 
-  // إضافة حصة جديدة
+  // إضافة حصة جديدة (بدون خانات أسامي معلمين أو طلاب)
   const [lessonDate, setLessonDate] = useState("");
+  const [startTimeInput, setStartTimeInput] = useState("");
+  const [endTimeInput, setEndTimeInput] = useState("");
   const [studentCodeInput, setStudentCodeInput] = useState("");
-  const [studentNameInput, setStudentNameInput] = useState("");
   const [studentEmailInput, setStudentEmailInput] = useState("");
-  const [teacherNameInput, setTeacherNameInput] = useState("");
   const [teacherEmailInput, setTeacherEmailInput] = useState("");
-  const [durationHoursInput, setDurationHoursInput] = useState("1");
-  const [timeRangeInput, setTimeRangeInput] = useState("");
-  const [zoomLinkInput, setZoomLinkInput] = useState("");
+  const [durationMinutesInput, setDurationMinutesInput] = useState(60);
+  const [zoomUrlInput, setZoomUrlInput] = useState("");
 
-  // إضافة طالب جديد
-  const [newStudentCode, setNewStudentCode] = useState("");
-  const [newStudentName, setNewStudentName] = useState("");
-  const [newStudentEmail, setNewStudentEmail] = useState("");
-  const [newStudentTeacher, setNewStudentTeacher] = useState("");
-  const [newStudentCircle, setNewStudentCircle] = useState("");
-
-  // إدارة الأكواد
+  // إنشاء كود جديد (بدون خانات أسامي معلمين أو طلاب)
   const [newCodeRole, setNewCodeRole] = useState("الطالب");
   const [newCodeValue, setNewCodeValue] = useState(() =>
     generateRandomCode("الطالب")
   );
-  const [newCodeLabel, setNewCodeLabel] = useState("");
-  const [newCodeTeacher, setNewCodeTeacher] = useState("");
-  const [newCodeCircle, setNewCodeCircle] = useState("");
-  const [newCodeStudentCode, setNewCodeStudentCode] = useState("");
+  const [newCodeStudentEmail, setNewCodeStudentEmail] = useState("");
+  const [newCodeTeacherEmail, setNewCodeTeacherEmail] = useState("");
   const [copiedCodeId, setCopiedCodeId] = useState(null);
 
   const showNotice = (msg) => {
@@ -154,6 +175,7 @@ export default function App() {
       setErrorMsg("");
       setCurrentUser({ role: "المدير", name: "المدير" });
       setSecretInput("");
+      setMemberEmailInput("");
       setActiveNav("لوحة المعلومات");
       return;
     }
@@ -168,154 +190,210 @@ export default function App() {
       return;
     }
 
+    const typedEmail = memberEmailInput.trim();
+    const effectiveStudentEmail =
+      matched.role === "الطالب"
+        ? typedEmail || matched.studentEmail || ""
+        : matched.studentEmail || "";
+
+    const effectiveTeacherEmail =
+      matched.role === "المعلم"
+        ? typedEmail || matched.teacherEmail || ""
+        : matched.teacherEmail || "";
+
+    if (matched.role === "الطالب" && typedEmail) {
+      setIssuedCodes((prev) =>
+        prev.map((c) =>
+          c.id === matched.id ? { ...c, studentEmail: typedEmail } : c
+        )
+      );
+    }
+
     setErrorMsg("");
     setCurrentUser({
       role: matched.role,
-      name: matched.label || matched.code,
-      teacherName: matched.teacherName || "",
-      circle: matched.circle || "",
-      studentCode: matched.studentCode || "",
+      name: matched.code,
+      code: matched.code,
+      studentEmail: effectiveStudentEmail,
+      teacherEmail: effectiveTeacherEmail,
     });
     setSecretInput("");
+    setMemberEmailInput("");
     setActiveNav("لوحة المعلومات");
   };
 
   const handleLogout = () => {
     setCurrentUser(null);
     setSecretInput("");
+    setMemberEmailInput("");
     setErrorMsg("");
-    setHomeworkModalLesson(null);
+    setDetailsLesson(null);
+    setHomeworkLesson(null);
+    setOpenOtherMenuId(null);
     setSidebarOpen(false);
   };
 
   const handleAddLesson = (e) => {
     e.preventDefault();
-    if (!studentNameInput.trim()) return;
 
-    const hoursVal = Math.max(0, Number(durationHoursInput) || 0);
+    const linkedStudentAccount = issuedCodes.find(
+      (c) =>
+        c.role === "الطالب" &&
+        ((studentCodeInput.trim() &&
+          c.code.toUpperCase() === studentCodeInput.trim().toUpperCase()) ||
+          (studentEmailInput.trim() &&
+            c.studentEmail &&
+            c.studentEmail.toLowerCase() ===
+              studentEmailInput.trim().toLowerCase()))
+    );
+
+    const resolvedStudentEmail =
+      studentEmailInput.trim() || linkedStudentAccount?.studentEmail || "";
+    const resolvedTeacherEmail =
+      teacherEmailInput.trim() || linkedStudentAccount?.teacherEmail || "";
+    const resolvedStudentCode =
+      studentCodeInput.trim() ||
+      linkedStudentAccount?.code ||
+      String(Date.now()).slice(-6);
+
     const newLesson = {
       id: `lsn-${Date.now()}`,
       date: lessonDate.trim() || "بدون تاريخ",
-      studentCode: studentCodeInput.trim() || String(Date.now()).slice(-6),
-      studentName: studentNameInput.trim(),
-      studentEmail: studentEmailInput.trim(),
-      teacherName: teacherNameInput.trim(),
-      teacherEmail: teacherEmailInput.trim(),
-      hours: hoursVal,
-      timeRange: timeRangeInput.trim(),
-      zoomUrl: zoomLinkInput.trim() || DEFAULT_ZOOM_URL,
-      status: "حضور أصلي", // حضور أصلي | ملغي | اعتذار الطالب | غياب محسوب على المعلم | غياب المعلم لا تحتسب
-      homework: "",
-      homeworkSentToEmail: "",
+      startTime: startTimeInput.trim(),
+      endTime: endTimeInput.trim(),
+      studentCode: resolvedStudentCode,
+      studentEmail: resolvedStudentEmail,
+      teacherEmail: resolvedTeacherEmail,
+      durationMinutes: Number(durationMinutesInput) || 60,
+      zoomUrl: zoomUrlInput.trim() || DEFAULT_ZOOM_URL,
+      status: "حضور",
+      homework: {
+        newLesson: "",
+        review: "",
+        tajweed: "",
+        durationMinutes: Number(durationMinutesInput) || 60,
+        sentToEmail: "",
+      },
     };
 
     setLessons((prev) => [newLesson, ...prev]);
     setLessonDate("");
+    setStartTimeInput("");
+    setEndTimeInput("");
     setStudentCodeInput("");
-    setStudentNameInput("");
     setStudentEmailInput("");
-    setTeacherNameInput("");
     setTeacherEmailInput("");
-    setDurationHoursInput("1");
-    setTimeRangeInput("");
-    setZoomLinkInput("");
-    showNotice("تمت إضافة الحصة بنجاح");
+    setDurationMinutesInput(60);
+    setZoomUrlInput("");
+    showNotice("تمت إضافة الحصة");
   };
 
-  // انضمام الدرس: يربط بين إيميل المعلم وإيميل الطالب ويفتح Zoom
-  const handleJoinLessonZoom = (lesson) => {
-    const baseUrl = (lesson.zoomUrl && lesson.zoomUrl.trim()) || DEFAULT_ZOOM_URL;
-    const separator = baseUrl.includes("?") ? "&" : "?";
-    const params = new URLSearchParams();
-    if (lesson.teacherEmail) params.set("teacher_email", lesson.teacherEmail);
-    if (lesson.studentEmail) params.set("student_email", lesson.studentEmail);
-    const queryStr = params.toString();
-    const finalUrl = queryStr ? `${baseUrl}${separator}${queryStr}` : baseUrl;
+  const handleJoinZoom = (lesson) => {
+    const activeStudentEmail =
+      currentUser.role === "الطالب"
+        ? currentUser.studentEmail || lesson.studentEmail
+        : lesson.studentEmail;
+    const activeTeacherEmail =
+      currentUser.role === "المعلم"
+        ? currentUser.teacherEmail || lesson.teacherEmail
+        : lesson.teacherEmail;
 
-    window.open(finalUrl, "_blank", "noopener,noreferrer");
-    showNotice(
-      `جاري الانضمام للدرس عبر Zoom — المعلم: ${
-        lesson.teacherEmail || "غير محدد"
-      } | الطالب: ${lesson.studentEmail || "غير محدد"}`
+    const roomUrl = makeSharedRoomUrl(
+      lesson.zoomUrl,
+      activeTeacherEmail,
+      activeStudentEmail
     );
+    window.open(roomUrl, "_blank", "noopener,noreferrer");
+    showNotice("جاري فتح غرفة Zoom المشتركة");
   };
 
-  // فتح نافذة تسجيل الواجب وإرساله على الإيميل الرئيسي للطالب
+  const handleSendNotification = (lesson) => {
+    const notif = {
+      id: `notif-${Date.now()}`,
+      studentCode: lesson.studentCode,
+      studentEmail: lesson.studentEmail,
+      message: `تنبيه بالدرس — التاريخ: ${lesson.date}${
+        lesson.startTime || lesson.endTime
+          ? ` (${lesson.startTime \vert{}\vert{} ""} إلى ${lesson.endTime || ""})`
+          : ""
+      }`,
+      createdAt: new Date().toLocaleTimeString("ar-EG", {
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    };
+
+    setNotifications((prev) => [notif, ...prev]);
+    showNotice("تم إرسال الإشعار");
+  };
+
   const openHomeworkModal = (lesson) => {
-    setHomeworkModalLesson(lesson);
-    setHomeworkText(lesson.homework || "");
-    setStudentEmailDraft(lesson.studentEmail || "");
+    setHomeworkLesson(lesson);
+    setHwTab("الجديد");
+    setHwNewText(lesson.homework?.newLesson || "");
+    setHwReviewText(lesson.homework?.review || "");
+    setHwTajweedText(lesson.homework?.tajweed || "");
+    setHwDurationMinutes(
+      lesson.homework?.durationMinutes || lesson.durationMinutes || 60
+    );
+    setHwStudentEmail(lesson.studentEmail || "");
   };
 
-  const handleSaveAndSendHomework = (e) => {
+  const handleSaveAndMailHomework = (e) => {
     e.preventDefault();
-    if (!homeworkModalLesson) return;
+    if (!homeworkLesson) return;
 
-    const cleanHomework = homeworkText.trim();
-    const cleanEmail = studentEmailDraft.trim();
+    const cleanEmail = hwStudentEmail.trim();
+    const updatedHw = {
+      newLesson: hwNewText.trim(),
+      review: hwReviewText.trim(),
+      tajweed: hwTajweedText.trim(),
+      durationMinutes: Number(hwDurationMinutes) || 60,
+      sentToEmail: cleanEmail,
+    };
 
     setLessons((prev) =>
       prev.map((lsn) =>
-        lsn.id === homeworkModalLesson.id
+        lsn.id === homeworkLesson.id
           ? {
               ...lsn,
               studentEmail: cleanEmail,
-              homework: cleanHomework,
-              homeworkSentToEmail: cleanEmail,
+              durationMinutes: updatedHw.durationMinutes,
+              homework: updatedHw,
             }
           : lsn
       )
     );
 
     if (cleanEmail) {
-      const subject = encodeURIComponent(
-        `واجب درس ${homeworkModalLesson.studentName} - رسالة القرآن`
-      );
+      const subject = encodeURIComponent("واجب الدرس - رسالة القرآن");
       const body = encodeURIComponent(
-        `مرحباً ${homeworkModalLesson.studentName}\n\nالواجب المطلوب:\n${cleanHomework}\n\nمنظومة رسالة القرآن`
+        `مدة الحصة: ${updatedHw.durationMinutes} دقيقة\n\n• الجديد: ${
+          updatedHw.newLesson || "لا يوجد"
+        }\n• المراجعة: ${updatedHw.review || "لا يوجد"}\n• التجويد: ${
+          updatedHw.tajweed || "لا يوجد"
+        }`
       );
       window.location.href = `mailto:${cleanEmail}?subject=${subject}&body=${body}`;
-      showNotice(`تم حفظ الواجب وتوجيهه إلى إيميل الطالب: ${cleanEmail}`);
+      showNotice(`تم حفظ الواجب وتوجيهه إلى: ${cleanEmail}`);
     } else {
-      showNotice("تم حفظ الواجب (أدخل إيميل الطالب لإرساله مباشرة عبر البريد)");
+      showNotice("تم حفظ الواجب");
     }
 
-    setHomeworkModalLesson(null);
+    setHomeworkLesson(null);
   };
 
-  // إجراءات أخرى: ملغي | اعتذار الطالب | غياب محسوب على المعلم | غياب المعلم لا تحتسب
-  const handleOtherAction = (lessonId, actionStatus) => {
+  const handleOtherAction = (lessonId, nextStatus) => {
     setLessons((prev) =>
       prev.map((lsn) =>
-        lsn.id === lessonId ? { ...lsn, status: actionStatus } : lsn
+        lsn.id === lessonId ? { ...lsn, status: nextStatus } : lsn
       )
     );
-    showNotice(`تم تحديث حالة الحصة إلى: ${actionStatus}`);
+    setOpenOtherMenuId(null);
+    showNotice(`تم تحديث الحالة إلى: ${nextStatus}`);
   };
 
-  const handleAddStudent = (e) => {
-    e.preventDefault();
-    if (!newStudentName.trim()) return;
-
-    const st = {
-      id: `st-${Date.now()}`,
-      code: newStudentCode.trim() || String(Date.now()).slice(-6),
-      name: newStudentName.trim(),
-      email: newStudentEmail.trim(),
-      teacher: newStudentTeacher.trim(),
-      circle: newStudentCircle.trim(),
-    };
-
-    setStudents((prev) => [st, ...prev]);
-    setNewStudentCode("");
-    setNewStudentName("");
-    setNewStudentEmail("");
-    setNewStudentTeacher("");
-    setNewStudentCircle("");
-    showNotice("تمت إضافة الطالب");
-  };
-
-  const handleCreateMemberCode = (e) => {
+  const handleCreateCode = (e) => {
     e.preventDefault();
     const cleanCode = newCodeValue.trim().toUpperCase();
     if (!cleanCode) return;
@@ -329,23 +407,22 @@ export default function App() {
       id: `code-${Date.now()}`,
       code: cleanCode,
       role: newCodeRole,
-      label: newCodeLabel.trim() || cleanCode,
-      teacherName: newCodeRole === "المعلم" ? newCodeTeacher.trim() : "",
-      circle: newCodeRole === "المعلم" ? newCodeCircle.trim() : "",
-      studentCode:
+      studentEmail:
         newCodeRole === "الطالب" || newCodeRole === "ولي الأمر"
-          ? newCodeStudentCode.trim()
+          ? newCodeStudentEmail.trim()
+          : "",
+      teacherEmail:
+        newCodeRole === "المعلم" || newCodeRole === "الطالب"
+          ? newCodeTeacherEmail.trim()
           : "",
       active: true,
     };
 
     setIssuedCodes((prev) => [record, ...prev]);
-    setNewCodeLabel("");
-    setNewCodeTeacher("");
-    setNewCodeCircle("");
-    setNewCodeStudentCode("");
+    setNewCodeStudentEmail("");
+    setNewCodeTeacherEmail("");
     setNewCodeValue(generateRandomCode(newCodeRole));
-    showNotice(`تم حفظ الكود ${cleanCode}`);
+    showNotice(`تم إنشاء الكود ${cleanCode}`);
   };
 
   const copyCode = async (id, codeText) => {
@@ -378,6 +455,7 @@ export default function App() {
               onClick={() => {
                 setLoginMode("المدير");
                 setSecretInput("");
+                setMemberEmailInput("");
                 setErrorMsg("");
               }}
               className={`rounded-md py-2 text-xs font-semibold transition sm:text-sm ${
@@ -393,6 +471,7 @@ export default function App() {
               onClick={() => {
                 setLoginMode("العضو");
                 setSecretInput("");
+                setMemberEmailInput("");
                 setErrorMsg("");
               }}
               className={`rounded-md py-2 text-xs font-semibold transition sm:text-sm ${
@@ -413,7 +492,7 @@ export default function App() {
               >
                 {loginMode === "المدير"
                   ? "كلمة سر المدير"
-                  : "كود الدخول المرسل من الإدارة"}
+                  : "الكود المرسل من الإدارة"}
               </label>
               <input
                 id="secret-input"
@@ -431,6 +510,25 @@ export default function App() {
                 className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
               />
             </div>
+
+            {loginMode === "العضو" && (
+              <div>
+                <label
+                  htmlFor="member-email"
+                  className="mb-1.5 block text-xs font-semibold text-slate-700 sm:text-sm"
+                >
+                  الإيميل
+                </label>
+                <input
+                  id="member-email"
+                  type="email"
+                  value={memberEmailInput}
+                  onChange={(e) => setMemberEmailInput(e.target.value)}
+                  placeholder="example@email.com"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+            )}
 
             {errorMsg && (
               <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
@@ -452,50 +550,72 @@ export default function App() {
 
   const visibleLessons = lessons.filter((lsn) => {
     if (currentUser.role === "المدير") return true;
-    if (currentUser.role === "المعلم")
-      return currentUser.teacherName && lsn.teacherName === currentUser.teacherName;
-    if (currentUser.role === "الطالب" || currentUser.role === "ولي الأمر")
-      return currentUser.studentCode && lsn.studentCode === currentUser.studentCode;
+    if (currentUser.role === "المعلم") {
+      return (
+        currentUser.teacherEmail &&
+        lsn.teacherEmail &&
+        lsn.teacherEmail.toLowerCase() ===
+          currentUser.teacherEmail.toLowerCase()
+      );
+    }
+    if (currentUser.role === "الطالب" || currentUser.role === "ولي الأمر") {
+      return (
+        (currentUser.code &&
+          lsn.studentCode &&
+          lsn.studentCode.toUpperCase() === currentUser.code.toUpperCase()) ||
+        (currentUser.studentEmail &&
+          lsn.studentEmail &&
+          lsn.studentEmail.toLowerCase() ===
+            currentUser.studentEmail.toLowerCase())
+      );
+    }
     return false;
   });
 
-  const visibleStudents = students.filter((st) => {
-    if (currentUser.role === "المدير") return true;
-    if (currentUser.role === "المعلم")
-      return currentUser.teacherName && st.teacher === currentUser.teacherName;
-    if (currentUser.role === "الطالب" || currentUser.role === "ولي الأمر")
-      return currentUser.studentCode && st.code === currentUser.studentCode;
-    return false;
+  const visibleNotifications = notifications.filter((n) => {
+    if (currentUser.role === "المدير" || currentUser.role === "المعلم")
+      return true;
+    return (
+      (currentUser.code &&
+        n.studentCode &&
+        n.studentCode.toUpperCase() === currentUser.code.toUpperCase()) ||
+      (currentUser.studentEmail &&
+        n.studentEmail &&
+        n.studentEmail.toLowerCase() === currentUser.studentEmail.toLowerCase())
+    );
   });
 
-  // حسابات اللوحة الرئيسية العلوية:
-  // 1) عداد الساعات التي اشتغلها المعلم: الحضور الأصلي + الغياب المحسوب على المعلم (ولا يُحسب غياب المعلم ولا الملغي)
-  const teacherWorkedHours = visibleLessons
-    .filter(
-      (l) =>
-        l.status === "حضور أصلي" || l.status === "غياب محسوب على المعلم"
-    )
-    .reduce((sum, l) => sum + (Number(l.hours) || 0), 0);
+  // إجمالي ساعات المعلمين المحتسبة (حضور + غياب الطالب؛ بدون غياب المعلم ولا الملغي)
+  const countedMinutes = visibleLessons
+    .filter((l) => l.status === "حضور" || l.status === "غياب الطالب")
+    .reduce((sum, l) => sum + (Number(l.durationMinutes) || 0), 0);
+  const countedHoursText = (countedMinutes / 60).toFixed(1);
 
-  // 2) ساعات الحضور الأصلية
-  const originalAttendanceHours = visibleLessons
-    .filter((l) => l.status === "حضور أصلي")
-    .reduce((sum, l) => sum + (Number(l.hours) || 0), 0);
-
-  // 3) ساعات الاعتذار (اعتذار الطالب)
-  const excuseHours = visibleLessons
-    .filter((l) => l.status === "اعتذار الطالب")
-    .reduce((sum, l) => sum + (Number(l.hours) || 0), 0);
-
-  // 4) غياب الطالب (عدد/ساعات غياب الطالب وغياب محسوب على المعلم)
-  const studentAbsenceCount = visibleLessons.filter(
-    (l) => l.status === "غياب محسوب على المعلم"
-  ).length;
+  // تفصيل ساعات المعلمين حسب إيميل المعلم للمدير فقط
+  const hoursByTeacherEmail =
+    currentUser.role === "المدير"
+      ? Object.values(
+          lessons
+            .filter(
+              (l) => l.status === "حضور" || l.status === "غياب الطالب"
+            )
+            .reduce((acc, l) => {
+              const key = (l.teacherEmail || "غير محدد").toLowerCase();
+              if (!acc[key]) {
+                acc[key] = {
+                  email: l.teacherEmail || "غير محدد",
+                  minutes: 0,
+                };
+              }
+              acc[key].minutes += Number(l.durationMinutes) || 0;
+              return acc;
+            }, {})
+        )
+      : [];
 
   const navItems = [
     "لوحة المعلومات",
-    "قائمة الطلاب",
-    "الواجبات",
+    "الإشعارات",
     ...(currentUser.role === "المدير" ? ["إدارة الأكواد"] : []),
   ];
 
@@ -540,6 +660,11 @@ export default function App() {
                   }`}
                 >
                   <span>{item}</span>
+                  {item === "الإشعارات" && visibleNotifications.length > 0 && (
+                    <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                      {visibleNotifications.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -576,4 +701,225 @@ export default function App() {
                 {currentUser.name}
               </span>
               <button
-                type="button
+                type="button"
+                onClick={handleLogout}
+                className="rounded bg-black/20 px-2.5 py-1 text-xs font-semibold hover:bg-black/35"
+              >
+                خروج
+              </button>
+            </div>
+          </header>
+
+          {statusBanner && (
+            <div className="border-b border-teal-200 bg-teal-50 px-4 py-2 text-xs font-semibold text-teal-900">
+              {statusBanner}
+            </div>
+          )}
+
+          {/* نافذة التفاصيل */}
+          {detailsLesson && (
+            <div className="border-b border-amber-200 bg-amber-50 p-4">
+              <div className="mx-auto max-w-4xl rounded-lg border border-amber-300 bg-white p-4 shadow-sm">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    تفاصيل الجلسة
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setDetailsLesson(null)}
+                    className="rounded border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+                <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 sm:text-sm">
+                  <p>
+                    <span className="font-semibold text-slate-600">
+                      التاريخ:
+                    </span>{" "}
+                    {detailsLesson.date}
+                  </p>
+                  <p>
+                    <span className="font-semibold text-slate-600">
+                      وقت الجلسة (من — إلى):
+                    </span>{" "}
+                    <span className="font-mono font-bold text-teal-800">
+                      {detailsLesson.startTime || "غير محدد"} —{" "}
+                      {detailsLesson.endTime || "غير محدد"}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold text-slate-600">
+                      مدة الحصة:
+                    </span>{" "}
+                    {detailsLesson.durationMinutes} دقيقة
+                  </p>
+                  <p>
+                    <span className="font-semibold text-slate-600">
+                      الحالة:
+                    </span>{" "}
+                    {detailsLesson.status}
+                  </p>
+                  <p>
+                    <span className="font-semibold text-slate-600">
+                      إيميل المعلم:
+                    </span>{" "}
+                    <span className="font-mono">
+                      {detailsLesson.teacherEmail || "غير مسجل"}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold text-slate-600">
+                      إيميل الطالب:
+                    </span>{" "}
+                    <span className="font-mono">
+                      {detailsLesson.studentEmail || "غير مسجل"}
+                    </span>
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* نافذة تسجيل الواجب */}
+          {homeworkLesson && (
+            <div className="border-b border-emerald-200 bg-emerald-50/90 p-4">
+              <form
+                onSubmit={handleSaveAndMailHomework}
+                className="mx-auto max-w-4xl space-y-3 rounded-lg border border-emerald-200 bg-white p-4 shadow-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    تسجيل الواجب
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setHomeworkLesson(null)}
+                    className="rounded border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { key: "الجديد", icon: "✦" },
+                    { key: "المراجعة", icon: "↻" },
+                    { key: "التجويد", icon: "◈" },
+                  ].map((tabItem) => (
+                    <button
+                      key={tabItem.key}
+                      type="button"
+                      onClick={() => setHwTab(tabItem.key)}
+                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        hwTab === tabItem.key
+                          ? "bg-teal-700 text-white"
+                          : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      <span>{tabItem.icon}</span>
+                      <span>{tabItem.key}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {hwTab === "الجديد" && (
+                  <input
+                    type="text"
+                    value={hwNewText}
+                    onChange={(e) => setHwNewText(e.target.value)}
+                    placeholder="اكتب واجب الجديد..."
+                    className="w-full rounded border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                )}
+
+                {hwTab === "المراجعة" && (
+                  <input
+                    type="text"
+                    value={hwReviewText}
+                    onChange={(e) => setHwReviewText(e.target.value)}
+                    placeholder="اكتب واجب المراجعة..."
+                    className="w-full rounded border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                )}
+
+                {hwTab === "التجويد" && (
+                  <input
+                    type="text"
+                    value={hwTajweedText}
+                    onChange={(e) => setHwTajweedText(e.target.value)}
+                    placeholder="اكتب واجب التجويد..."
+                    className="w-full rounded border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      مدة الحصة (من 30 إلى 200 دقيقة)
+                    </label>
+                    <select
+                      value={hwDurationMinutes}
+                      onChange={(e) =>
+                        setHwDurationMinutes(Number(e.target.value))
+                      }
+                      className="w-full rounded border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+                    >
+                      {DURATION_OPTIONS.map((mins) => (
+                        <option key={mins} value={mins}>
+                          {mins} دقيقة
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      الإيميل الرئيسي للطالب
+                    </label>
+                    <input
+                      type="email"
+                      value={hwStudentEmail}
+                      onChange={(e) => setHwStudentEmail(e.target.value)}
+                      placeholder="student@email.com"
+                      className="w-full rounded border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="rounded bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 sm:text-sm"
+                  >
+                    حفظ وإرسال إلى إيميل الطالب
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          <main className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-3 sm:p-5">
+            {/* عداد ساعات المعلمين في الأعلى */}
+            <section className="rounded-lg border-2 border-teal-700 bg-white p-4 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-teal-800">
+                    {currentUser.role === "المدير"
+                      ? "عدد ساعات المعلمين"
+                      : "إجمالي الساعات التي اشتغلها المعلم طول الشهر"}
+                  </p>
+                  <p className="mt-1 text-2xl font-extrabold text-slate-900 sm:text-3xl">
+                    {countedHoursText} ساعة{" "}
+                    <span className="text-sm font-semibold text-slate-500">
+                      ({countedMinutes} دقيقة)
+                    </span>
+                  </p>
+                </div>
+                <span className="rounded bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-800">
+                  الشهر الحالي
+                </span>
+              </div>
+
+              {currentUser.role === "المدير" && hoursByTeacherEmail.length > 0 && (
+                <div className="mt-3
