@@ -130,7 +130,7 @@ export default function App() {
   const [hwDurationMinutes, setHwDurationMinutes] = useState(60);
   const [hwStudentEmail, setHwStudentEmail] = useState("");
 
-  // إضافة حصة جديدة (بدون خانات أسامي معلمين أو طلاب)
+  // إضافة حصة جديدة
   const [lessonDate, setLessonDate] = useState("");
   const [startTimeInput, setStartTimeInput] = useState("");
   const [endTimeInput, setEndTimeInput] = useState("");
@@ -140,7 +140,7 @@ export default function App() {
   const [durationMinutesInput, setDurationMinutesInput] = useState(60);
   const [zoomUrlInput, setZoomUrlInput] = useState("");
 
-  // إنشاء كود جديد (بدون خانات أسامي معلمين أو طلاب)
+  // إنشاء كود جديد
   const [newCodeRole, setNewCodeRole] = useState("الطالب");
   const [newCodeValue, setNewCodeValue] = useState(() =>
     generateRandomCode("الطالب")
@@ -308,15 +308,15 @@ export default function App() {
   };
 
   const handleSendNotification = (lesson) => {
+    const timePart =
+      lesson.startTime || lesson.endTime
+        ? ` (${lesson.startTime || ""} إلى ${lesson.endTime || ""})`
+        : "";
     const notif = {
       id: `notif-${Date.now()}`,
       studentCode: lesson.studentCode,
       studentEmail: lesson.studentEmail,
-      message: `تنبيه بالدرس — التاريخ: ${lesson.date}${
-        lesson.startTime || lesson.endTime
-          ? ` (${lesson.startTime \vert{}\vert{} ""} إلى ${lesson.endTime || ""})`
-          : ""
-      }`,
+      message: `تنبيه بالدرس — التاريخ: ${lesson.date}${timePart}`,
       createdAt: new Date().toLocaleTimeString("ar-EG", {
         hour: "2-digit",
         minute: "2-digit",
@@ -585,13 +585,11 @@ export default function App() {
     );
   });
 
-  // إجمالي ساعات المعلمين المحتسبة (حضور + غياب الطالب؛ بدون غياب المعلم ولا الملغي)
   const countedMinutes = visibleLessons
     .filter((l) => l.status === "حضور" || l.status === "غياب الطالب")
     .reduce((sum, l) => sum + (Number(l.durationMinutes) || 0), 0);
   const countedHoursText = (countedMinutes / 60).toFixed(1);
 
-  // تفصيل ساعات المعلمين حسب إيميل المعلم للمدير فقط
   const hoursByTeacherEmail =
     currentUser.role === "المدير"
       ? Object.values(
@@ -716,7 +714,6 @@ export default function App() {
             </div>
           )}
 
-          {/* نافذة التفاصيل */}
           {detailsLesson && (
             <div className="border-b border-amber-200 bg-amber-50 p-4">
               <div className="mx-auto max-w-4xl rounded-lg border border-amber-300 bg-white p-4 shadow-sm">
@@ -781,7 +778,6 @@ export default function App() {
             </div>
           )}
 
-          {/* نافذة تسجيل الواجب */}
           {homeworkLesson && (
             <div className="border-b border-emerald-200 bg-emerald-50/90 p-4">
               <form
@@ -900,7 +896,6 @@ export default function App() {
           )}
 
           <main className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-3 sm:p-5">
-            {/* عداد ساعات المعلمين في الأعلى */}
             <section className="rounded-lg border-2 border-teal-700 bg-white p-4 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -922,4 +917,412 @@ export default function App() {
               </div>
 
               {currentUser.role === "المدير" && hoursByTeacherEmail.length > 0 && (
-                <div className="mt-3
+                <div className="mt-3 grid grid-cols-1 gap-2 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {hoursByTeacherEmail.map((item) => (
+                    <div
+                      key={item.email}
+                      className="flex items-center justify-between rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                    >
+                      <span className="truncate font-mono text-slate-700">
+                        {item.email}
+                      </span>
+                      <span className="font-bold text-teal-800">
+                        {(item.minutes / 60).toFixed(1)} ساعة
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {activeNav === "لوحة المعلومات" && (
+              <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                  لوحة المعلومات
+                </h2>
+
+                {currentUser.role === "المدير" && (
+                  <form
+                    onSubmit={handleAddLesson}
+                    className="grid grid-cols-1 gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-2 lg:grid-cols-4"
+                  >
+                    <input
+                      type="text"
+                      value={lessonDate}
+                      onChange={(e) => setLessonDate(e.target.value)}
+                      placeholder="التاريخ"
+                      className="rounded border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={startTimeInput}
+                      onChange={(e) => setStartTimeInput(e.target.value)}
+                      placeholder="يبدأ من"
+                      className="rounded border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={endTimeInput}
+                      onChange={(e) => setEndTimeInput(e.target.value)}
+                      placeholder="ينتهي إلى"
+                      className="rounded border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+                    />
+                    <select
+                      value={durationMinutesInput}
+                      onChange={(e) =>
+                        setDurationMinutesInput(Number(e.target.value))
+                      }
+                      className="rounded border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+                    >
+                      {DURATION_OPTIONS.map((mins) => (
+                        <option key={mins} value={mins}>
+                          مدة الحصة: {mins} دقيقة
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={studentCodeInput}
+                      onChange={(e) => setStudentCodeInput(e.target.value)}
+                      placeholder="كود الطالب"
+                      className="rounded border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+                    />
+                    <input
+                      type="email"
+                      value={studentEmailInput}
+                      onChange={(e) => setStudentEmailInput(e.target.value)}
+                      placeholder="إيميل الطالب الرئيسي"
+                      className="rounded border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+                    />
+                    <input
+                      type="email"
+                      value={teacherEmailInput}
+                      onChange={(e) => setTeacherEmailInput(e.target.value)}
+                      placeholder="إيميل المعلم"
+                      className="rounded border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+                    />
+                    <input
+                      type="url"
+                      value={zoomUrlInput}
+                      onChange={(e) => setZoomUrlInput(e.target.value)}
+                      placeholder="رابط Zoom المشترك"
+                      className="rounded border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+                    />
+                    <div className="sm:col-span-2 lg:col-span-4">
+                      <button
+                        type="submit"
+                        className="w-full rounded bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 sm:w-auto sm:text-sm"
+                      >
+                        إضافة حصة
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {visibleLessons.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-500 sm:text-sm">
+                    لا توجد حصص مسجلة حالياً.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {visibleLessons.map((lesson) => (
+                      <div
+                        key={lesson.id}
+                        className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-sm"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+                          <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-800">
+                            <span className="rounded bg-teal-700 px-2 py-0.5 text-[11px] font-bold text-white">
+                              {lesson.date}
+                            </span>
+                            <span className="font-mono text-slate-600">
+                              {lesson.studentCode}
+                            </span>
+                            <span className="text-xs text-slate-500">
+                              ({lesson.durationMinutes} دقيقة)
+                            </span>
+                          </div>
+
+                          <span className="rounded bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-800">
+                            {lesson.status}
+                          </span>
+                        </div>
+
+                        <div className="mt-2 grid grid-cols-1 gap-1 text-xs text-slate-600 sm:grid-cols-2">
+                          <p>
+                            إيميل المعلم:{" "}
+                            <span className="font-mono text-slate-800">
+                              {lesson.teacherEmail || "غير مسجل"}
+                            </span>
+                          </p>
+                          <p>
+                            إيميل الطالب:{" "}
+                            <span className="font-mono text-slate-800">
+                              {lesson.studentEmail || "غير مسجل"}
+                            </span>
+                          </p>
+                        </div>
+
+                        <div className="relative mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                          <button
+                            type="button"
+                            onClick={() => setDetailsLesson(lesson)}
+                            className="rounded bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-600"
+                          >
+                            تفاصيل
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleJoinZoom(lesson)}
+                            className="rounded bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                          >
+                            انضمام الدرس
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleSendNotification(lesson)}
+                            className="rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700"
+                          >
+                            إرسال إشعار
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openHomeworkModal(lesson)}
+                            className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            تسجيل الواجب
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenOtherMenuId((prev) =>
+                                prev === lesson.id ? null : lesson.id
+                              )
+                            }
+                            className="rounded bg-cyan-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-800"
+                          >
+                            إجراءات أخرى
+                          </button>
+
+                          {openOtherMenuId === lesson.id && (
+                            <div className="flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                              {["حضور", "ملغي", "غياب المعلم", "غياب الطالب"].map(
+                                (stAction) => (
+                                  <button
+                                    key={stAction}
+                                    type="button"
+                                    onClick={() =>
+                                      handleOtherAction(lesson.id, stAction)
+                                    }
+                                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                                  >
+                                    {stAction}
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {activeNav === "الإشعارات" && (
+              <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+                <h2 className="text-base font-bold text-slate-900">
+                  الإشعارات ({visibleNotifications.length})
+                </h2>
+                {visibleNotifications.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    لا توجد إشعارات حالياً.
+                  </p>
+                ) : (
+                  visibleNotifications.map((n) => (
+                    <div
+                      key={n.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-sky-100 bg-sky-50/70 p-3 text-xs sm:text-sm"
+                    >
+                      <span className="font-semibold text-slate-900">
+                        {n.message}
+                      </span>
+                      <span className="font-mono text-xs text-slate-500">
+                        {n.createdAt}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </section>
+            )}
+
+            {currentUser.role === "المدير" && activeNav === "إدارة الأكواد" && (
+              <div className="space-y-4">
+                <form
+                  onSubmit={handleCreateCode}
+                  className="grid grid-cols-1 gap-3 rounded border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-4"
+                >
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">
+                      الفئة
+                    </label>
+                    <select
+                      value={newCodeRole}
+                      onChange={(e) => {
+                        const r = e.target.value;
+                        setNewCodeRole(r);
+                        setNewCodeValue(generateRandomCode(r));
+                      }}
+                      className="w-full rounded border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                    >
+                      {memberRoles.map((r) => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">
+                      الكود
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={newCodeValue}
+                        onChange={(e) => setNewCodeValue(e.target.value)}
+                        className="w-full rounded border border-slate-300 px-3 py-2 font-mono text-xs sm:text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewCodeValue(generateRandomCode(newCodeRole))
+                        }
+                        className="rounded border border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold"
+                      >
+                        توليد
+                      </button>
+                    </div>
+                  </div>
+
+                  {(newCodeRole === "الطالب" ||
+                    newCodeRole === "ولي الأمر") && (
+                    <>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold">
+                          إيميل الطالب الرئيسي
+                        </label>
+                        <input
+                          type="email"
+                          value={newCodeStudentEmail}
+                          onChange={(e) =>
+                            setNewCodeStudentEmail(e.target.value)
+                          }
+                          placeholder="student@email.com"
+                          className="w-full rounded border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold">
+                          إيميل المعلم المرتبط
+                        </label>
+                        <input
+                          type="email"
+                          value={newCodeTeacherEmail}
+                          onChange={(e) =>
+                            setNewCodeTeacherEmail(e.target.value)
+                          }
+                          placeholder="teacher@email.com"
+                          className="w-full rounded border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {newCodeRole === "المعلم" && (
+                    <div className="sm:col-span-2 lg:col-span-1">
+                      <label className="mb-1 block text-xs font-semibold">
+                        إيميل المعلم
+                      </label>
+                      <input
+                        type="email"
+                        value={newCodeTeacherEmail}
+                        onChange={(e) => setNewCodeTeacherEmail(e.target.value)}
+                        placeholder="teacher@email.com"
+                        className="w-full rounded border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex items-end sm:col-span-2 lg:col-span-4">
+                    <button
+                      type="submit"
+                      className="w-full rounded bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 sm:w-auto sm:text-sm"
+                    >
+                      حفظ الكود
+                    </button>
+                  </div>
+                </form>
+
+                <div className="rounded border border-slate-200 bg-white p-4 shadow-sm">
+                  <h3 className="mb-3 text-sm font-bold">
+                    الأكواد المنشأة ({issuedCodes.length})
+                  </h3>
+                  {issuedCodes.length === 0 ? (
+                    <p className="text-xs text-slate-500">لا توجد أكواد بعد.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full divide-y divide-slate-200 text-right text-xs sm:text-sm">
+                        <thead className="bg-slate-50">
+                          <tr>
+                            <th className="px-3 py-2">الكود</th>
+                            <th className="px-3 py-2">الفئة</th>
+                            <th className="px-3 py-2">إيميل الطالب</th>
+                            <th className="px-3 py-2">إيميل المعلم</th>
+                            <th className="px-3 py-2">نسخ</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {issuedCodes.map((c) => (
+                            <tr key={c.id}>
+                              <td className="px-3 py-2 font-mono font-semibold">
+                                {c.code}
+                              </td>
+                              <td className="px-3 py-2">{c.role}</td>
+                              <td className="px-3 py-2 font-mono">
+                                {c.studentEmail || "-"}
+                              </td>
+                              <td className="px-3 py-2 font-mono">
+                                {c.teacherEmail || "-"}
+                              </td>
+                              <td className="px-3 py-2">
+                                <button
+                                  type="button"
+                                  onClick={() => copyCode(c.id, c.code)}
+                                  className="rounded border border-slate-300 px-2.5 py-1 text-xs"
+                                >
+                                  {copiedCodeId === c.id ? "تم النسخ" : "نسخ"}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </main>
+        </div>
+      </div>
+    </div>
+  );
+}
