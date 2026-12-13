@@ -73,7 +73,6 @@ export default function App() {
     }
   }, [db]);
 
-  // إرسال تذكير تلقائي قبل موعد الحلقة بـ 10 دقائق أو أقل
   useEffect(() => {
     const checkReminders = () => {
       setDb((prev) => {
@@ -108,9 +107,7 @@ export default function App() {
           }
         });
 
-        return changed
-          ? { ...prev, notifications: nextNotifications }
-          : prev;
+        return changed ? { ...prev, notifications: nextNotifications } : prev;
       });
     };
 
@@ -172,7 +169,9 @@ export default function App() {
       <div
         dir="rtl"
         className={`min-h-screen flex items-center justify-center p-4 transition-colors ${
-          darkMode ? "bg-[#071912] text-stone-100" : "bg-[#FAF9F6] text-stone-800"
+          darkMode
+            ? "bg-[#071912] text-stone-100"
+            : "bg-[#FAF9F6] text-stone-800"
         }`}
       >
         <div
@@ -380,7 +379,7 @@ function AdminPortal({ darkMode, setDarkMode, onLogout, db, setDb }) {
     setStudentCode("");
     setParentCode("");
     setNotice(
-      `تم إنشاء حساب الطالب (${newStudent.name}) بكود طالب (${newStudent.studentCode}) وكود ولي أمر (${newStudent.parentCode}).`
+      `تم إنشاء حساب الطالب (${newStudent.name}) بكود طالب (${newStudent.studentCode}) وكود ولي الأمر (${newStudent.parentCode}).`
     );
   };
 
@@ -441,7 +440,9 @@ function AdminPortal({ darkMode, setDarkMode, onLogout, db, setDb }) {
     <div
       dir="rtl"
       className={`min-h-screen pb-14 ${
-        darkMode ? "bg-[#071912] text-stone-100" : "bg-[#FAF9F6] text-stone-800"
+        darkMode
+          ? "bg-[#071912] text-stone-100"
+          : "bg-[#FAF9F6] text-stone-800"
       }`}
     >
       <header
@@ -847,7 +848,6 @@ function TeacherPortal({
     setTimeout(() => setZoomSaved(false), 2000);
   };
 
-  // بدء الحلقة من قِبل المعلم وتحويله مباشرة للزوم
   const handleStartSessionAndGoZoom = (session) => {
     const targetUrl = zoomLink.trim() || DEFAULT_ZOOM_URL;
     setDb((prev) => ({
@@ -878,7 +878,6 @@ function TeacherPortal({
     window.open(targetUrl, "_blank", "noopener,noreferrer");
   };
 
-  // إرسال تذكير بالحلقة للطالب
   const handleSendTenMinReminder = (session) => {
     setDb((prev) => ({
       ...prev,
@@ -1081,7 +1080,9 @@ function TeacherPortal({
     <div
       dir="rtl"
       className={`min-h-screen flex flex-col ${
-        darkMode ? "bg-[#071912] text-stone-100" : "bg-[#FAF9F6] text-stone-800"
+        darkMode
+          ? "bg-[#071912] text-stone-100"
+          : "bg-[#FAF9F6] text-stone-800"
       }`}
     >
       <header
@@ -1254,7 +1255,9 @@ function TeacherPortal({
                   </h2>
                   <button
                     type="button"
-                    onClick={() => handleStartSessionAndGoZoom(mySessions[0] || null)}
+                    onClick={() =>
+                      handleStartSessionAndGoZoom(mySessions[0] || null)
+                    }
                     className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold cursor-pointer"
                   >
                     اضغط لبدء الحلقة هنا
@@ -1363,3 +1366,553 @@ function TeacherPortal({
                       </div>
                       {list.map((ses) => {
                         const st = db.students.find(
+                          (s) => s.id === ses.studentId
+                        );
+                        return (
+                          <div
+                            key={ses.id}
+                            className="p-4 rounded-2xl border border-stone-200 dark:border-emerald-800/60 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                          >
+                            <div className="text-sm">
+                              <span className="font-bold">
+                                {st?.name || "طالب"}
+                              </span>{" "}
+                              | {ses.subject} | {ses.dayName} {ses.date} | من{" "}
+                              <span className="font-mono">{ses.fromTime}</span>{" "}
+                              إلى{" "}
+                              <span className="font-mono">{ses.toTime}</span> (
+                              {ses.timezone})
+                            </div>
+
+                            {renderSessionActions(ses)}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === "calendar" && (
+            <div className={cardClass}>
+              <h2 className="font-bold text-lg mb-4 text-emerald-900 dark:text-amber-400">
+                التقويم الأسبوعي للحصص
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
+                {weekDays.map((d) => {
+                  const daySessions = mySessions.filter((s) => s.date === d.iso);
+                  return (
+                    <div
+                      key={d.iso}
+                      className="rounded-xl border border-stone-200 dark:border-emerald-800/60 overflow-hidden"
+                    >
+                      <div className="bg-emerald-900 text-white text-xs font-bold p-2.5 text-center">
+                        {d.label}
+                      </div>
+                      <div className="p-2.5 space-y-2 min-h-[120px]">
+                        {daySessions.length === 0 ? (
+                          <div className="text-[11px] text-stone-400 text-center pt-6">
+                            لا توجد حصص
+                          </div>
+                        ) : (
+                          daySessions.map((ses) => {
+                            const st = db.students.find(
+                              (s) => s.id === ses.studentId
+                            );
+                            return (
+                              <div
+                                key={ses.id}
+                                className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs space-y-0.5"
+                              >
+                                <div className="font-mono font-bold">
+                                  {ses.fromTime} - {ses.toTime}
+                                </div>
+                                <div className="font-bold">{st?.name}</div>
+                                <div className="text-[11px] text-stone-500">
+                                  {ses.subject}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {modal && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-xl rounded-3xl p-6 border shadow-2xl max-h-[90vh] overflow-y-auto ${
+              darkMode
+                ? "bg-[#0D281E] border-emerald-800 text-stone-100"
+                : "bg-white border-stone-200 text-stone-800"
+            }`}
+          >
+            {modal.type === "details" && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between border-b border-stone-200 dark:border-emerald-800 pb-3">
+                  <h3 className="font-bold text-lg text-emerald-900 dark:text-amber-400">
+                    تفاصيل الحصة
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setModal(null)}
+                    className="text-xs px-3 py-1 rounded-lg bg-stone-200 dark:bg-emerald-950 cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-3 text-sm">
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    <span className="text-xs text-stone-500 block">التاريخ</span>
+                    <span className="font-bold">{modal.session.date}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    <span className="text-xs text-stone-500 block">
+                      يوم الجدول
+                    </span>
+                    <span className="font-bold">{modal.session.dayName}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    <span className="text-xs text-stone-500 block">
+                      من الساعة
+                    </span>
+                    <span className="font-mono font-bold">
+                      {modal.session.fromTime}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    <span className="text-xs text-stone-500 block">
+                      إلى الساعة
+                    </span>
+                    <span className="font-mono font-bold">
+                      {modal.session.toTime}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    <span className="text-xs text-stone-500 block">المدرس</span>
+                    <span className="font-bold">{teacher.name}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    <span className="text-xs text-stone-500 block">الطالب</span>
+                    <span className="font-bold">
+                      {modalStudent?.name || "-"}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    <span className="text-xs text-stone-500 block">المادة</span>
+                    <span className="font-bold">{modal.session.subject}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    <span className="text-xs text-stone-500 block">
+                      ربط الإيميلات
+                    </span>
+                    <span className="font-mono text-xs">
+                      {modalStudent?.email || "-"} ↔ {CENTER_EMAIL}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912] space-y-2">
+                  <div className="text-xs text-stone-500">رابط الزوم</div>
+                  <div className="font-mono text-xs break-all">{zoomLink}</div>
+                  <button
+                    type="button"
+                    onClick={() => handleStartSessionAndGoZoom(modal.session)}
+                    className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    اضغط لبدء الحلقة هنا
+                  </button>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-3 text-xs font-mono">
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    Meeting ID: {meetingId || "-"}
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    Passcode: {passcode || "-"}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {modal.type === "homework" && (
+              <form onSubmit={handleSubmitHomework} className="space-y-4">
+                <div className="flex items-center justify-between border-b border-stone-200 dark:border-emerald-800 pb-3">
+                  <h3 className="font-bold text-lg text-emerald-900 dark:text-amber-400">
+                    تسجيل الواجب — {modalStudent?.name || ""}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setModal(null)}
+                    className="text-xs px-3 py-1 rounded-lg bg-stone-200 dark:bg-emerald-950 cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-500 mb-2">
+                    الحضور
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {["حضر", "لم يحضر"].map((st) => (
+                      <button
+                        type="button"
+                        key={st}
+                        onClick={() => setAttendance(st)}
+                        className={`py-2.5 rounded-xl text-sm font-bold border cursor-pointer ${
+                          attendance === st
+                            ? "bg-emerald-800 text-white border-emerald-800"
+                            : "border-stone-200 dark:border-emerald-800"
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-500 mb-2">
+                    التقييم
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {RATINGS.map((r) => (
+                      <button
+                        type="button"
+                        key={r}
+                        onClick={() => setEvaluation(r)}
+                        className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                          evaluation === r
+                            ? "bg-emerald-800 text-white border-emerald-800"
+                            : "border-stone-200 dark:border-emerald-800"
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-500 mb-2">
+                    مدة الدراسة (30 إلى 120 دقيقة)
+                  </label>
+                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                    {STUDY_DURATIONS.map((m) => (
+                      <button
+                        type="button"
+                        key={m}
+                        onClick={() => setDurationMinutes(m)}
+                        className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                          Number(durationMinutes) === m
+                            ? "bg-amber-400 text-stone-950 border-amber-500"
+                            : "border-stone-200 dark:border-emerald-800"
+                        }`}
+                      >
+                        {m} د
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-500 mb-2">
+                    الواجب
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={homeworkText}
+                    onChange={(e) => setHomeworkText(e.target.value)}
+                    placeholder="اكتب الواجب المطلوب للطالب..."
+                    className={`${inputClass} min-h-[150px] leading-relaxed`}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  حفظ وإرسال الواجب
+                </button>
+              </form>
+            )}
+
+            {modal.type === "other" && (
+              <form onSubmit={handleSubmitOther} className="space-y-4">
+                <div className="flex items-center justify-between border-b border-stone-200 dark:border-emerald-800 pb-3">
+                  <h3 className="font-bold text-lg text-emerald-900 dark:text-amber-400">
+                    إجراءات أخرى — {modalStudent?.name || ""}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setModal(null)}
+                    className="text-xs px-3 py-1 rounded-lg bg-stone-200 dark:bg-emerald-950 cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {OTHER_ACTIONS.map((act) => (
+                    <button
+                      type="button"
+                      key={act}
+                      onClick={() => setOtherAction(act)}
+                      className={`py-2.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                        otherAction === act
+                          ? "bg-emerald-800 text-white border-emerald-800"
+                          : "border-stone-200 dark:border-emerald-800"
+                      }`}
+                    >
+                      {act}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  type="text"
+                  value={otherNote}
+                  onChange={(e) => setOtherNote(e.target.value)}
+                  placeholder="سبب أو ملاحظة (اختياري)"
+                  className={inputClass}
+                />
+
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  تأكيد الإجراء
+                </button>
+              </form>
+            )}
+
+            {modal.type === "notify" && (
+              <form onSubmit={handleSubmitNotify} className="space-y-4">
+                <div className="flex items-center justify-between border-b border-stone-200 dark:border-emerald-800 pb-3">
+                  <h3 className="font-bold text-lg text-emerald-900 dark:text-amber-400">
+                    إرسال إشعار — {modalStudent?.name || ""}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setModal(null)}
+                    className="text-xs px-3 py-1 rounded-lg bg-stone-200 dark:bg-emerald-950 cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={notifyText}
+                  onChange={(e) => setNotifyText(e.target.value)}
+                  placeholder="اكتب الإشعار الموجه للطالب وولي الأمر..."
+                  className={inputClass}
+                />
+
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  إرسال الإشعار
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StudentOrParentPortal({
+  darkMode,
+  setDarkMode,
+  onLogout,
+  role,
+  student,
+  db,
+}) {
+  const isParent = role === "parent";
+  const teacher = db.teachers.find((t) => t.id === student.teacherId);
+  const mySessions = db.sessions.filter((s) => s.studentId === student.id);
+  const myRecords = db.records.filter((r) => r.studentId === student.id);
+  const myNotifications = db.notifications.filter(
+    (n) => n.studentId === student.id
+  );
+
+  const cardClass = `rounded-2xl p-5 border shadow-sm ${
+    darkMode
+      ? "bg-[#0D281E] border-emerald-800/60"
+      : "bg-white border-stone-200/80"
+  }`;
+
+  return (
+    <div
+      dir="rtl"
+      className={`min-h-screen pb-14 ${
+        darkMode
+          ? "bg-[#071912] text-stone-100"
+          : "bg-[#FAF9F6] text-stone-800"
+      }`}
+    >
+      <header
+        className={`sticky top-0 z-20 px-4 sm:px-6 py-4 border-b flex items-center justify-between gap-2 ${
+          darkMode
+            ? "bg-[#0D281E]/95 border-emerald-800/60"
+            : "bg-white/95 border-stone-200"
+        }`}
+      >
+        <div>
+          <h1 className="font-bold text-base sm:text-lg text-emerald-900 dark:text-amber-400">
+            رسالة القرآن — {isParent ? `ولي أمر: ${student.name}` : student.name}
+          </h1>
+          <p className="text-xs text-stone-500 font-mono">
+            {student.email} ↔ {CENTER_EMAIL}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDarkMode(!darkMode)}
+            className="px-3 py-2 rounded-xl bg-stone-100 dark:bg-emerald-950 text-xs cursor-pointer"
+          >
+            {darkMode ? "☀️" : "🌙"}
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="px-3.5 py-2 rounded-xl bg-red-500/10 text-red-600 text-xs font-bold cursor-pointer"
+          >
+            خروج
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto p-4 sm:p-6 space-y-6">
+        {!isParent && teacher?.zoomLink && (
+          <div className={cardClass}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-base">
+                  {teacher.liveSessionActive
+                    ? "الحلقة بدأت الآن — انضم فوراً عبر Zoom"
+                    : "دخول الحلقة عبر Zoom"}
+                </h2>
+                <p className="text-xs text-stone-500 mt-1">
+                  المعلم: {teacher.name} • {student.email} ↔ {CENTER_EMAIL}
+                </p>
+              </div>
+              <a
+                href={teacher.zoomLink}
+                target="_blank"
+                rel="noreferrer"
+                className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-sm text-center"
+              >
+                هنا ابدأ الحلقة
+              </a>
+            </div>
+          </div>
+        )}
+
+        <div className={cardClass}>
+          <h3 className="font-bold text-base mb-3 text-emerald-900 dark:text-amber-400">
+            الإشعارات وتذكير مواعيد الحلقات (قبل 10 دقائق)
+          </h3>
+          {myNotifications.length === 0 ? (
+            <p className="text-sm text-stone-400">لا توجد إشعارات جديدة.</p>
+          ) : (
+            <div className="space-y-2">
+              {myNotifications.map((n) => (
+                <div
+                  key={n.id}
+                  className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-sm"
+                >
+                  <div>{n.text}</div>
+                  <div className="text-[11px] text-stone-500 mt-1">{n.date}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className={cardClass}>
+          <h3 className="font-bold text-base mb-3 text-emerald-900 dark:text-amber-400">
+            الواجبات والمتابعة
+          </h3>
+          {myRecords.length === 0 ? (
+            <p className="text-sm text-stone-400">لا توجد واجبات مسجلة بعد.</p>
+          ) : (
+            <div className="space-y-3">
+              {myRecords.map((r) => (
+                <div
+                  key={r.id}
+                  className="p-4 rounded-2xl border border-stone-200 dark:border-emerald-800/60 space-y-1.5 text-sm"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold">الحالة: {r.status}</span>
+                    <span className="text-xs text-stone-500">{r.date}</span>
+                  </div>
+                  {r.evaluation !== "-" && (
+                    <div className="text-xs">التقييم: {r.evaluation}</div>
+                  )}
+                  {r.durationMinutes > 0 && (
+                    <div className="text-xs">
+                      مدة الدراسة: {r.durationMinutes} دقيقة
+                    </div>
+                  )}
+                  {r.homework && (
+                    <div className="pt-2 mt-2 border-t border-stone-100 dark:border-emerald-900/50 whitespace-pre-wrap">
+                      الواجب: {r.homework}
+                    </div>
+                  )}
+                  {r.note && (
+                    <div className="text-xs text-stone-500">
+                      ملاحظة: {r.note}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className={cardClass}>
+          <h3 className="font-bold text-base mb-3 text-emerald-900 dark:text-amber-400">
+            مواعيد الحصص
+          </h3>
+          {mySessions.length === 0 ? (
+            <p className="text-sm text-stone-400">لا توجد حصص مجدولة بعد.</p>
+          ) : (
+            <div className="space-y-2 text-sm">
+              {mySessions.map((ses) => (
+                <div
+                  key={ses.id}
+                  className="p-3 rounded-xl border border-stone-200 dark:border-emerald-800/60 flex items-center justify-between"
+                >
+                  <span className="font-bold">
+                    {ses.dayName} ({ses.date}) — {ses.subject}
+                  </span>
+                  <span className="font-mono">
+                    {ses.fromTime} - {ses.toTime}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
