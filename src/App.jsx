@@ -222,9 +222,6 @@ export default function App() {
   );
 }
 
-// =====================================================================
-// إدارة المركز
-// =====================================================================
 function AdminPortal({ darkMode, setDarkMode, onLogout, db, setDb }) {
   const [teacherName, setTeacherName] = useState("");
   const [teacherCode, setTeacherCode] = useState("");
@@ -240,7 +237,6 @@ function AdminPortal({ darkMode, setDarkMode, onLogout, db, setDb }) {
     db.teachers[0]?.id || ""
   );
 
-  // إضافة حصة في جدول المعلم
   const [sessTeacherId, setSessTeacherId] = useState(db.teachers[0]?.id || "");
   const [sessStudentId, setSessStudentId] = useState(db.students[0]?.id || "");
   const [sessSubject, setSessSubject] = useState("قرآن كريم");
@@ -436,7 +432,6 @@ function AdminPortal({ darkMode, setDarkMode, onLogout, db, setDb }) {
           </div>
         )}
 
-        {/* المعلمون وساعاتهم الفعلية */}
         <div className={cardClass}>
           <h2 className="font-bold text-lg mb-4 text-emerald-900 dark:text-amber-400">
             المعلمون وساعات العمل الفعلية
@@ -495,7 +490,6 @@ function AdminPortal({ darkMode, setDarkMode, onLogout, db, setDb }) {
           )}
         </div>
 
-        {/* إضافة معلم + إضافة طالب وولي أمر */}
         <div className="grid md:grid-cols-2 gap-6">
           <div className={cardClass}>
             <h3 className="font-bold text-base mb-4 text-emerald-900 dark:text-amber-400">
@@ -607,7 +601,6 @@ function AdminPortal({ darkMode, setDarkMode, onLogout, db, setDb }) {
           </div>
         </div>
 
-        {/* إضافة حصة في جدول المعلم */}
         <div className={cardClass}>
           <h3 className="font-bold text-base mb-4 text-emerald-900 dark:text-amber-400">
             إضافة حصة في جدول المعلم
@@ -680,7 +673,6 @@ function AdminPortal({ darkMode, setDarkMode, onLogout, db, setDb }) {
           </form>
         </div>
 
-        {/* الطلاب وأكواد أولياء الأمور */}
         <div className={cardClass}>
           <h3 className="font-bold text-base mb-4">
             الطلاب وأكواد المتابعة لأولياء الأمور
@@ -725,9 +717,6 @@ function AdminPortal({ darkMode, setDarkMode, onLogout, db, setDb }) {
   );
 }
 
-// =====================================================================
-// بوابة المعلم (على نمط اللقطات: لوحة معلوماتي + جدول الحصص + نوافذ الإجراءات)
-// =====================================================================
 function TeacherPortal({
   darkMode,
   setDarkMode,
@@ -736,40 +725,30 @@ function TeacherPortal({
   db,
   setDb,
 }) {
-  // التبويبات: 'dashboard' (لوحة معلوماتي) | 'schedule' (جدول الحصص) | 'calendar' (التقويم الأسبوعي)
   const [activeTab, setActiveTab] = useState("dashboard");
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const myStudents = db.students.filter((s) => s.teacherId === teacher.id);
   const myRecords = db.records.filter((r) => r.teacherId === teacher.id);
   const mySessions = db.sessions.filter((ses) => ses.teacherId === teacher.id);
 
-  // تعديل رابط الزوم وبيانات الغرفة للمعلم
   const [zoomLink, setZoomLink] = useState(teacher.zoomLink || DEFAULT_ZOOM_URL);
   const [meetingId, setMeetingId] = useState(teacher.meetingId || "");
   const [passcode, setPasscode] = useState(teacher.passcode || "");
   const [zoomSaved, setZoomSaved] = useState(false);
 
-  // النوافذ المنبثقة للحصص:
-  // modal: { type: 'details' | 'homework' | 'other' | 'notify', session: object } | null
   const [modal, setModal] = useState(null);
 
-  // حقول نافذة تسجيل الواجب
   const [attendance, setAttendance] = useState("حضر");
   const [evaluation, setEvaluation] = useState("ممتاز");
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [homeworkText, setHomeworkText] = useState("");
 
-  // حقول نافذة إجراءات أخرى
   const [otherAction, setOtherAction] = useState("اعتذار المعلم");
   const [otherNote, setOtherNote] = useState("");
 
-  // حقول إرسال إشعار
   const [notifyText, setNotifyText] = useState("");
-
   const [feedback, setFeedback] = useState("");
 
-  // حسابات لوحة معلوماتي العلوية (مطابقة لفكرة الكروت الرقمية في الصورة الأولى)
   const attendedRecords = myRecords.filter((r) => r.status === "حضر");
   const totalAttendedMinutes = attendedRecords.reduce(
     (sum, r) => sum + (Number(r.durationMinutes) || 0),
@@ -902,7 +881,6 @@ function TeacherPortal({
     setTimeout(() => setFeedback(""), 2500);
   };
 
-  // تجميع الحصص حسب التاريخ لعرضها في جدول الحصص كما في الصور
   const sessionsByDate = mySessions.reduce((acc, ses) => {
     const key = ses.date || "بدون تاريخ";
     if (!acc[key]) acc[key] = [];
@@ -935,7 +913,6 @@ function TeacherPortal({
         darkMode ? "bg-[#071912] text-stone-100" : "bg-[#FAF9F6] text-stone-800"
       }`}
     >
-      {/* الشريط العلوي */}
       <header
         className={`sticky top-0 z-30 px-4 py-3 border-b flex items-center justify-between gap-2 ${
           darkMode
@@ -1013,7 +990,6 @@ function TeacherPortal({
       </header>
 
       <div className="flex flex-1 relative">
-        {/* القائمة الجانبية الخضراء كما في الصور */}
         {sidebarOpen && (
           <aside className="w-60 shrink-0 bg-emerald-950 text-emerald-50 p-4 space-y-2 border-l border-emerald-800">
             <div className="pb-3 mb-2 border-b border-emerald-800/70">
@@ -1060,12 +1036,8 @@ function TeacherPortal({
             </div>
           )}
 
-          {/* ==========================================================
-              1. لوحة معلوماتي
-             ========================================================== */}
           {activeTab === "dashboard" && (
             <>
-              {/* صف الأرقام العلوية (على نمط الصورة الأولى) */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className={cardClass}>
                   <div className="text-2xl font-bold text-emerald-800 dark:text-amber-400">
@@ -1102,7 +1074,6 @@ function TeacherPortal({
                 </div>
               </div>
 
-              {/* إعداد وتعديل رابط الزوم للمعلم */}
               <div className={cardClass}>
                 <h2 className="font-bold text-base mb-3 text-emerald-900 dark:text-amber-400">
                   رابط الزوم الخاص بالمعلم (تعديل مباشر)
@@ -1142,7 +1113,6 @@ function TeacherPortal({
                 </form>
               </div>
 
-              {/* عرض سريع لجدول الحصص أسفل لوحة المعلومات */}
               <div className={cardClass}>
                 <div className="flex items-center justify-between mb-4">
                   <h2 className="font-bold text-base text-emerald-900 dark:text-amber-400">
@@ -1181,7 +1151,6 @@ function TeacherPortal({
                             </div>
                           </div>
 
-                          {/* الأزرار المتجاورة كما في الصور */}
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
@@ -1229,9 +1198,6 @@ function TeacherPortal({
             </>
           )}
 
-          {/* ==========================================================
-              2. جدول الحصص (مجمع بالتاريخ كما في الصور)
-             ========================================================== */}
           {activeTab === "schedule" && (
             <div className={cardClass}>
               <h2 className="font-bold text-lg mb-4 text-emerald-900 dark:text-amber-400">
@@ -1313,9 +1279,6 @@ function TeacherPortal({
             </div>
           )}
 
-          {/* ==========================================================
-              3. التقويم الأسبوعي (كما في اللقطة الأخيرة)
-             ========================================================== */}
           {activeTab === "calendar" && (
             <div className={cardClass}>
               <h2 className="font-bold text-lg mb-4 text-emerald-900 dark:text-amber-400">
@@ -1368,9 +1331,6 @@ function TeacherPortal({
         </main>
       </div>
 
-      {/* ==========================================================
-          النوافذ المنبثقة (تفاصيل الحصة / تسجيل الواجب / إجراءات أخرى / إشعار)
-         ========================================================== */}
       {modal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div
@@ -1380,7 +1340,6 @@ function TeacherPortal({
                 : "bg-white border-stone-200 text-stone-800"
             }`}
           >
-            {/* 1. نافذة تفاصيل الحصة (على نمط الصورة الثالثة) */}
             {modal.type === "details" && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between border-b border-stone-200 dark:border-emerald-800 pb-3">
@@ -1434,4 +1393,399 @@ function TeacherPortal({
                     <span className="font-bold">{modal.session.subject}</span>
                   </div>
                   <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
-                    
+                    <span className="text-xs text-stone-500 block">
+                      ربط الإيميلات
+                    </span>
+                    <span className="font-mono text-xs">
+                      {modalStudent?.email || "-"} ↔ {CENTER_EMAIL}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912] space-y-2">
+                  <div className="text-xs text-stone-500">رابط الزوم</div>
+                  <div className="font-mono text-xs break-all">{zoomLink}</div>
+                  <a
+                    href={zoomLink || DEFAULT_ZOOM_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-block px-4 py-2 rounded-xl bg-sky-700 text-white text-xs font-bold"
+                  >
+                    انضمام الدرس
+                  </a>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-3 text-xs font-mono">
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    Meeting ID: {meetingId || "-"}
+                  </div>
+                  <div className="p-3 rounded-xl bg-stone-50 dark:bg-[#071912]">
+                    Passcode: {passcode || "-"}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {modal.type === "homework" && (
+              <form onSubmit={handleSubmitHomework} className="space-y-4">
+                <div className="flex items-center justify-between border-b border-stone-200 dark:border-emerald-800 pb-3">
+                  <h3 className="font-bold text-lg text-emerald-900 dark:text-amber-400">
+                    تسجيل الواجب — {modalStudent?.name || ""}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setModal(null)}
+                    className="text-xs px-3 py-1 rounded-lg bg-stone-200 dark:bg-emerald-950 cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-500 mb-2">
+                    الحضور
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {["حضر", "لم يحضر"].map((st) => (
+                      <button
+                        type="button"
+                        key={st}
+                        onClick={() => setAttendance(st)}
+                        className={`py-2.5 rounded-xl text-sm font-bold border cursor-pointer ${
+                          attendance === st
+                            ? "bg-emerald-800 text-white border-emerald-800"
+                            : "border-stone-200 dark:border-emerald-800"
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-500 mb-2">
+                    التقييم
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {RATINGS.map((r) => (
+                      <button
+                        type="button"
+                        key={r}
+                        onClick={() => setEvaluation(r)}
+                        className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                          evaluation === r
+                            ? "bg-emerald-800 text-white border-emerald-800"
+                            : "border-stone-200 dark:border-emerald-800"
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-500 mb-2">
+                    مدة الدراسة (30 إلى 120 دقيقة)
+                  </label>
+                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                    {STUDY_DURATIONS.map((m) => (
+                      <button
+                        type="button"
+                        key={m}
+                        onClick={() => setDurationMinutes(m)}
+                        className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                          Number(durationMinutes) === m
+                            ? "bg-amber-400 text-stone-950 border-amber-500"
+                            : "border-stone-200 dark:border-emerald-800"
+                        }`}
+                      >
+                        {m} د
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-500 mb-2">
+                    الواجب
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={homeworkText}
+                    onChange={(e) => setHomeworkText(e.target.value)}
+                    placeholder="اكتب الواجب المطلوب للطالب..."
+                    className={`${inputClass} min-h-[150px] leading-relaxed`}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  حفظ وإرسال الواجب
+                </button>
+              </form>
+            )}
+
+            {modal.type === "other" && (
+              <form onSubmit={handleSubmitOther} className="space-y-4">
+                <div className="flex items-center justify-between border-b border-stone-200 dark:border-emerald-800 pb-3">
+                  <h3 className="font-bold text-lg text-emerald-900 dark:text-amber-400">
+                    إجراءات أخرى — {modalStudent?.name || ""}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setModal(null)}
+                    className="text-xs px-3 py-1 rounded-lg bg-stone-200 dark:bg-emerald-950 cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {OTHER_ACTIONS.map((act) => (
+                    <button
+                      type="button"
+                      key={act}
+                      onClick={() => setOtherAction(act)}
+                      className={`py-2.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                        otherAction === act
+                          ? "bg-emerald-800 text-white border-emerald-800"
+                          : "border-stone-200 dark:border-emerald-800"
+                      }`}
+                    >
+                      {act}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  type="text"
+                  value={otherNote}
+                  onChange={(e) => setOtherNote(e.target.value)}
+                  placeholder="سبب أو ملاحظة (اختياري)"
+                  className={inputClass}
+                />
+
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  تأكيد الإجراء
+                </button>
+              </form>
+            )}
+
+            {modal.type === "notify" && (
+              <form onSubmit={handleSubmitNotify} className="space-y-4">
+                <div className="flex items-center justify-between border-b border-stone-200 dark:border-emerald-800 pb-3">
+                  <h3 className="font-bold text-lg text-emerald-900 dark:text-amber-400">
+                    إرسال إشعار — {modalStudent?.name || ""}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setModal(null)}
+                    className="text-xs px-3 py-1 rounded-lg bg-stone-200 dark:bg-emerald-950 cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={notifyText}
+                  onChange={(e) => setNotifyText(e.target.value)}
+                  placeholder="اكتب الإشعار الموجه للطالب وولي الأمر..."
+                  className={inputClass}
+                />
+
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  إرسال الإشعار
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StudentOrParentPortal({
+  darkMode,
+  setDarkMode,
+  onLogout,
+  role,
+  student,
+  db,
+}) {
+  const isParent = role === "parent";
+  const teacher = db.teachers.find((t) => t.id === student.teacherId);
+  const mySessions = db.sessions.filter((s) => s.studentId === student.id);
+  const myRecords = db.records.filter((r) => r.studentId === student.id);
+  const myNotifications = db.notifications.filter(
+    (n) => n.studentId === student.id
+  );
+
+  const cardClass = `rounded-2xl p-5 border shadow-sm ${
+    darkMode
+      ? "bg-[#0D281E] border-emerald-800/60"
+      : "bg-white border-stone-200/80"
+  }`;
+
+  return (
+    <div
+      dir="rtl"
+      className={`min-h-screen pb-14 ${
+        darkMode ? "bg-[#071912] text-stone-100" : "bg-[#FAF9F6] text-stone-800"
+      }`}
+    >
+      <header
+        className={`sticky top-0 z-20 px-4 sm:px-6 py-4 border-b flex items-center justify-between gap-2 ${
+          darkMode
+            ? "bg-[#0D281E]/95 border-emerald-800/60"
+            : "bg-white/95 border-stone-200"
+        }`}
+      >
+        <div>
+          <h1 className="font-bold text-base sm:text-lg text-emerald-900 dark:text-amber-400">
+            رسالة القرآن — {isParent ? `ولي أمر: ${student.name}` : student.name}
+          </h1>
+          <p className="text-xs text-stone-500 font-mono">
+            {student.email} ↔ {CENTER_EMAIL}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDarkMode(!darkMode)}
+            className="px-3 py-2 rounded-xl bg-stone-100 dark:bg-emerald-950 text-xs cursor-pointer"
+          >
+            {darkMode ? "☀️" : "🌙"}
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="px-3.5 py-2 rounded-xl bg-red-500/10 text-red-600 text-xs font-bold cursor-pointer"
+          >
+            خروج
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto p-4 sm:p-6 space-y-6">
+        {!isParent && teacher?.zoomLink && (
+          <div className={cardClass}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-base">انضمام الدرس (Zoom)</h2>
+                <p className="text-xs text-stone-500 mt-1">
+                  المعلم: {teacher.name} • {student.email} ↔ {CENTER_EMAIL}
+                </p>
+              </div>
+              <a
+                href={teacher.zoomLink}
+                target="_blank"
+                rel="noreferrer"
+                className="px-5 py-2.5 rounded-xl bg-sky-700 hover:bg-sky-600 text-white font-bold text-sm text-center"
+              >
+                انضمام الدرس
+              </a>
+            </div>
+          </div>
+        )}
+
+        <div className={cardClass}>
+          <h3 className="font-bold text-base mb-3 text-emerald-900 dark:text-amber-400">
+            الإشعارات
+          </h3>
+          {myNotifications.length === 0 ? (
+            <p className="text-sm text-stone-400">لا توجد إشعارات جديدة.</p>
+          ) : (
+            <div className="space-y-2">
+              {myNotifications.map((n) => (
+                <div
+                  key={n.id}
+                  className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-sm"
+                >
+                  <div>{n.text}</div>
+                  <div className="text-[11px] text-stone-500 mt-1">{n.date}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className={cardClass}>
+          <h3 className="font-bold text-base mb-3 text-emerald-900 dark:text-amber-400">
+            الواجبات والمتابعة
+          </h3>
+          {myRecords.length === 0 ? (
+            <p className="text-sm text-stone-400">لا توجد واجبات مسجلة بعد.</p>
+          ) : (
+            <div className="space-y-3">
+              {myRecords.map((r) => (
+                <div
+                  key={r.id}
+                  className="p-4 rounded-2xl border border-stone-200 dark:border-emerald-800/60 space-y-1.5 text-sm"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold">الحالة: {r.status}</span>
+                    <span className="text-xs text-stone-500">{r.date}</span>
+                  </div>
+                  {r.evaluation !== "-" && (
+                    <div className="text-xs">التقييم: {r.evaluation}</div>
+                  )}
+                  {r.durationMinutes > 0 && (
+                    <div className="text-xs">
+                      مدة الدراسة: {r.durationMinutes} دقيقة
+                    </div>
+                  )}
+                  {r.homework && (
+                    <div className="pt-2 mt-2 border-t border-stone-100 dark:border-emerald-900/50 whitespace-pre-wrap">
+                      الواجب: {r.homework}
+                    </div>
+                  )}
+                  {r.note && (
+                    <div className="text-xs text-stone-500">ملاحظة: {r.note}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className={cardClass}>
+          <h3 className="font-bold text-base mb-3 text-emerald-900 dark:text-amber-400">
+            مواعيد الحصص
+          </h3>
+          {mySessions.length === 0 ? (
+            <p className="text-sm text-stone-400">لا توجد حصص مجدولة بعد.</p>
+          ) : (
+            <div className="space-y-2 text-sm">
+              {mySessions.map((ses) => (
+                <div
+                  key={ses.id}
+                  className="p-3 rounded-xl border border-stone-200 dark:border-emerald-800/60 flex items-center justify-between"
+                >
+                  <span className="font-bold">
+                    {ses.dayName} ({ses.date}) — {ses.subject}
+                  </span>
+                  <span className="font-mono">
+                    {ses.fromTime} - {ses.toTime}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
