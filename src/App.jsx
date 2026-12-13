@@ -1,6 +1,9 @@
 import React, { useState } from "react";
 
-const DEMO_ACCOUNTS = [
+// كلمة السر الخاصة بدخول الإدارة
+const ADMIN_PASSWORD = "Risaltelquran##@@21122007";
+
+const MEMBER_DEMO_ACCOUNTS = [
   {
     id: "acc-stu-1",
     role: "طالب",
@@ -25,14 +28,6 @@ const DEMO_ACCOUNTS = [
     phone: "01033334444",
     password: "123",
   },
-  {
-    id: "acc-adm-1",
-    role: "إدارة",
-    name: "إدارة الأكاديمية",
-    email: "admin@academy.com",
-    phone: "01044445555",
-    password: "123",
-  },
 ];
 
 export default function App() {
@@ -44,11 +39,42 @@ export default function App() {
   const [authMsg, setAuthMsg] = useState("");
   const [authError, setAuthError] = useState("");
   const [currentUser, setCurrentUser] = useState(null);
+
+  // نافذة إدخال كلمة سر الإدارة عند الضغط على "إدارة"
+  const [adminPromptOpen, setAdminPromptOpen] = useState(false);
+  const [adminPassInput, setAdminPassInput] = useState("");
+  const [adminPassError, setAdminPassError] = useState("");
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
+
   const [studentTab, setStudentTab] = useState("الرئيسية");
   const [teacherTab, setTeacherTab] = useState("حلقاتي");
   const [adminTab, setAdminTab] = useState("المستخدمون");
 
   const isEmerald = themeMode === "emerald";
+
+  const openAdminPasswordPrompt = () => {
+    setAdminPassInput("");
+    setAdminPassError("");
+    setAdminPromptOpen(true);
+  };
+
+  const handleAdminPasswordSubmit = (e) => {
+    e.preventDefault();
+    if (adminPassInput.trim() === ADMIN_PASSWORD) {
+      setAdminPassError("");
+      setAdminPromptOpen(false);
+      setAdminPassInput("");
+      setAdminUnlocked(true);
+      setCurrentUser({
+        id: "adm-verified",
+        role: "إدارة",
+        name: "إدارة الأكاديمية",
+      });
+      setScreen("app");
+      return;
+    }
+    setAdminPassError("كلمة سر الإدارة غير صحيحة.");
+  };
 
   const handleLogin = (e) => {
     e.preventDefault();
@@ -60,7 +86,7 @@ export default function App() {
       return;
     }
 
-    const found = DEMO_ACCOUNTS.find(
+    const found = MEMBER_DEMO_ACCOUNTS.find(
       (acc) =>
         (acc.email.toLowerCase() === idClean ||
           acc.phone.toLowerCase() === idClean) &&
@@ -68,23 +94,23 @@ export default function App() {
     );
 
     if (!found) {
-      setAuthError(
-        "بيانات الدخول غير صحيحة. (للتجربة السريعة استخدم الأزرار بالأسفل أو student@academy.com / 123)"
-      );
+      setAuthError("بيانات الدخول غير صحيحة.");
       return;
     }
 
     setAuthError("");
     setAuthMsg("");
+    setAdminUnlocked(false);
     setCurrentUser(found);
     setScreen("app");
   };
 
-  const quickLoginByRole = (role) => {
-    const account = DEMO_ACCOUNTS.find((a) => a.role === role);
+  const quickLoginMemberRole = (role) => {
+    const account = MEMBER_DEMO_ACCOUNTS.find((a) => a.role === role);
     if (!account) return;
     setAuthError("");
     setAuthMsg("");
+    setAdminUnlocked(false);
     setCurrentUser(account);
     setScreen("app");
   };
@@ -111,11 +137,72 @@ export default function App() {
 
   const handleLogout = () => {
     setCurrentUser(null);
+    setAdminUnlocked(false);
     setIdentifier("");
     setPassword("");
     setAuthError("");
     setAuthMsg("");
     setScreen("login");
+  };
+
+  // نافذة طلب كلمة سر الإدارة
+  const renderAdminPasswordModal = () => {
+    if (!adminPromptOpen) return null;
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
+        <div
+          dir="rtl"
+          className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+        >
+          <h2 className="text-base font-extrabold text-[#0d3b2e]">
+            دخول الإدارة
+          </h2>
+          <p className="mt-1 text-xs text-slate-500">
+            أدخل كلمة سر الإدارة للمتابعة
+          </p>
+
+          <form onSubmit={handleAdminPasswordSubmit} className="mt-4 space-y-3">
+            <input
+              type="password"
+              value={adminPassInput}
+              onChange={(e) => {
+                setAdminPassInput(e.target.value);
+                if (adminPassError) setAdminPassError("");
+              }}
+              placeholder="كلمة سر الإدارة"
+              autoFocus
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0d3b2e] focus:outline-none"
+            />
+
+            {adminPassError && (
+              <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                {adminPassError}
+              </p>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="submit"
+                className="flex-1 rounded-xl bg-[#0d3b2e] py-2.5 text-xs font-bold text-white hover:bg-[#144d3c] sm:text-sm"
+              >
+                تأكيد الدخول
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminPromptOpen(false);
+                  setAdminPassInput("");
+                  setAdminPassError("");
+                }}
+                className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:text-sm"
+              >
+                إلغاء
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
   };
 
   // 1) شاشة البداية
@@ -129,11 +216,15 @@ export default function App() {
             : "bg-[#f6f4ee] text-[#0d3b2e]"
         }`}
       >
+        {renderAdminPasswordModal()}
+
         <div className="flex w-full max-w-md items-center justify-between text-xs">
           <button
             type="button"
             onClick={() =>
-              setThemeMode((prev) => (prev === "emerald" ? "offwhite" : "emerald"))
+              setThemeMode((prev) =>
+                prev === "emerald" ? "offwhite" : "emerald"
+              )
             }
             className={`rounded-full border px-3 py-1.5 font-semibold transition ${
               isEmerald
@@ -176,7 +267,8 @@ export default function App() {
               isEmerald ? "text-emerald-100/80" : "text-slate-600"
             }`}
           >
-            منصة متكاملة لتحفيظ القرآن الكريم، التسميع المباشر، متابعة الأولياء، وإدارة الحلقات
+            منصة متكاملة لتحفيظ القرآن الكريم، التسميع المباشر، متابعة الأولياء،
+            وإدارة الحلقات
           </p>
 
           <button
@@ -197,7 +289,7 @@ export default function App() {
             isEmerald ? "text-emerald-200/70" : "text-slate-500"
           }`}
         >
-          المرحلة الأولى — الهوية والدخول الموحد
+          {academyName}
         </p>
       </div>
     );
@@ -210,6 +302,8 @@ export default function App() {
         dir="rtl"
         className="flex min-h-screen items-center justify-center bg-[#f6f4ee] px-4 py-8 text-slate-900"
       >
+        {renderAdminPasswordModal()}
+
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-7">
           <div className="mb-6 text-center">
             <button
@@ -244,7 +338,7 @@ export default function App() {
                   setIdentifier(e.target.value);
                   if (authError) setAuthError("");
                 }}
-                placeholder="مثال: 01011112222 أو student@academy.com"
+                placeholder="أدخل رقم الهاتف أو البريد الإلكتروني"
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0d3b2e] focus:outline-none"
               />
             </div>
@@ -308,20 +402,24 @@ export default function App() {
           </form>
 
           <div className="mt-6 border-t border-slate-100 pt-4">
-            <p className="mb-2 text-center text-[11px] font-semibold text-slate-400">
-              معاينة سريعة للواجهات الأربع (كلمة السر: 123)
-            </p>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {["طالب", "ولي أمر", "معلم", "إدارة"].map((role) => (
+            <div className="grid grid-cols-4 gap-2">
+              {["طالب", "ولي أمر", "معلم"].map((role) => (
                 <button
                   key={role}
                   type="button"
-                  onClick={() => quickLoginByRole(role)}
+                  onClick={() => quickLoginMemberRole(role)}
                   className="rounded-lg border border-slate-200 bg-slate-50 py-2 text-xs font-bold text-slate-700 transition hover:border-[#0d3b2e] hover:text-[#0d3b2e]"
                 >
                   {role}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={openAdminPasswordPrompt}
+                className="rounded-lg border border-[#0d3b2e]/30 bg-[#0d3b2e]/5 py-2 text-xs font-extrabold text-[#0d3b2e] transition hover:bg-[#0d3b2e] hover:text-white"
+              >
+                إدارة
+              </button>
             </div>
           </div>
         </div>
@@ -329,12 +427,17 @@ export default function App() {
     );
   }
 
+  const isAuthorizedAdmin =
+    currentUser.role === "إدارة" && adminUnlocked === true;
+
   // 3) الواجهات بعد التوجيه التلقائي حسب نوع الحساب
   return (
     <div
       dir="rtl"
       className="flex min-h-screen flex-col bg-[#f6f4ee] text-slate-900"
     >
+      {renderAdminPasswordModal()}
+
       <header className="flex items-center justify-between bg-[#0d3b2e] px-4 py-3 text-white shadow-sm">
         <div className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-base font-bold text-amber-300">
@@ -348,13 +451,24 @@ export default function App() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleLogout}
-          className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"
-        >
-          خروج
-        </button>
+        <div className="flex items-center gap-2">
+          {!isAuthorizedAdmin && (
+            <button
+              type="button"
+              onClick={openAdminPasswordPrompt}
+              className="rounded-lg border border-amber-300/40 bg-white/10 px-2.5 py-1.5 text-xs font-bold text-amber-200 hover:bg-white/20"
+            >
+              إدارة
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"
+          >
+            خروج
+          </button>
+        </div>
       </header>
 
       <main className="mx-auto w-full max-w-4xl flex-1 p-4 pb-24">
@@ -364,7 +478,8 @@ export default function App() {
               واجهة الطالب — {studentTab}
             </h1>
             <p className="text-sm text-slate-600">
-              تم تجهيز الهيكل الأساسي لواجهة الطالب (الرئيسية، المصحف، سجل الحفظ، حسابي). سنضيف في المرحلة القادمة بطاقة الحلقة القادمة والعد التنازلي والمصحف التفاعلي وسجل الحفظ.
+              تم تجهيز الهيكل الأساسي لواجهة الطالب (الرئيسية، المصحف، سجل
+              الحفظ، حسابي).
             </p>
           </div>
         )}
@@ -375,7 +490,8 @@ export default function App() {
               واجهة المعلم / المحفظ — {teacherTab}
             </h1>
             <p className="text-sm text-slate-600">
-              تم تجهيز الهيكل الأساسي لواجهة المعلم (حلقاتي، الطلاب، الواجبات، حسابي). سنضيف في المرحلة القادمة حلقات اليوم، بدء الحلقة، ولوحة التسميع المباشر.
+              تم تجهيز الهيكل الأساسي لواجهة المعلم (حلقاتي، الطلاب، الواجبات،
+              حسابي).
             </p>
           </div>
         )}
@@ -386,12 +502,12 @@ export default function App() {
               واجهة ولي الأمر
             </h1>
             <p className="text-sm text-slate-600">
-              تم تجهيز بوابة ولي الأمر. سنضيف في المرحلة القادمة تبديل الأبناء، المتابعة اللحظية، تقرير الأداء، التواصل مع المعلم، وحالة الاشتراك.
+              تم تجهيز بوابة ولي الأمر.
             </p>
           </div>
         )}
 
-        {currentUser.role === "إدارة" && (
+        {isAuthorizedAdmin && (
           <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex flex-wrap gap-2">
               {[
@@ -418,13 +534,12 @@ export default function App() {
               لوحة التحكم وإدارة الأكاديمية — {adminTab}
             </h1>
             <p className="text-sm text-slate-600">
-              تم تجهيز لوحة الإدارة. سنضيف في المرحلة القادمة إدارة الحسابات، مراقبة الحلقات الحية، التقارير الشهرية، والإشعارات الجماعية.
+              تم فتح لوحة الإدارة بنجاح بكلمة السر المحددة.
             </p>
           </div>
         )}
       </main>
 
-      {/* الشريط السفلي الثابت للطالب (4 أيقونات أساسية) */}
       {currentUser.role === "طالب" && (
         <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-slate-200 bg-white py-2 shadow-md">
           {[
@@ -451,7 +566,6 @@ export default function App() {
         </nav>
       )}
 
-      {/* الشريط السفلي الثابت للمعلم (4 أيقونات أساسية) */}
       {currentUser.role === "معلم" && (
         <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-slate-200 bg-white py-2 shadow-md">
           {[
