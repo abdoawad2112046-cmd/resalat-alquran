@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 
 const ADMIN_PASSWORD = "Risaltelquran###21112007";
 const STORAGE_KEY = "resalat_quran_full_platform_v5";
-const CENTER_NAME = "مركز رسالت القرآن";
+const CENTER_NAME = "مركز رسالة القرآن";
 const CENTER_EMAIL = "center@resalat-alquran.org";
 const DEFAULT_ZOOM_URL = "https://zoom.us/j/8889990000";
 const CENTER_LOGO_SRC = "/logo.png";
@@ -177,6 +177,26 @@ function isAttendanceRecord(actionStr) {
   return act.includes("حضور") || act.includes("تسميع");
 }
 
+// حالة زر بدء الحلقة للطالب: مخفي، رصاصي (قبل الموعد بنصف ساعة)، أو أزرق (عند حلول الموعد)
+function getStudentJoinButtonState(session, nowMs) {
+  if (!session || session.status === "ملغي") {
+    return { mode: "hidden", label: "" };
+  }
+  const start = parseSessionDateTime(session.date, session.time);
+  if (!start) {
+    return { mode: "blue", label: "بدء الحلقة الآن" };
+  }
+  const diffMinutes = (start.getTime() - nowMs) / (1000 * 60);
+
+  if (diffMinutes <= 0) {
+    return { mode: "blue", label: "بدء الحلقة الآن" };
+  }
+  if (diffMinutes <= 30) {
+    return { mode: "gray", label: "بدء الحلقة الآن" };
+  }
+  return { mode: "hidden", label: "" };
+}
+
 export default function App() {
   const [data, setData] = useState(() => loadLocalData());
   const [syncStatus, setSyncStatus] = useState("جاري المزامنة...");
@@ -184,8 +204,8 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [logoAvailable, setLogoAvailable] = useState(false);
   const [toast, setToast] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // فحص وجود صورة شعار المركز في public/logo.png
   useEffect(() => {
     const img = new Image();
     img.onload = () => setLogoAvailable(true);
@@ -193,21 +213,30 @@ export default function App() {
     img.src = CENTER_LOGO_SRC;
   }, []);
 
-  // إخفاء الشاشة الافتتاحية الإيمانية تلقائياً بعد 3.5 ثانية مع إمكانية الدخول الفوري
   useEffect(() => {
     const t = setTimeout(() => setShowSplash(false), 3500);
     return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    const clock = setInterval(() => setNowMs(Date.now()), 15000);
+    return () => clearInterval(clock);
   }, []);
 
   // بوابات الدخول
   const [adminPassInput, setAdminPassInput] = useState("");
   const [adminUnlocked, setAdminUnlocked] = useState(false);
 
-  const [selectedTeacherId, setSelectedTeacherId] = useState("");
-  const [selectedStudentId, setSelectedStudentId] = useState("");
+  // المعلم أو الطالب المحدد في لوحة الإدارة لعرض كل تفاصيله
+  const [inspectedTeacherId, setInspectedTeacherId] = useState("");
+  const [inspectedStudentId, setInspectedStudentId] = useState("");
 
   const [teacherCodeInput, setTeacherCodeInput] = useState("");
   const [loggedTeacher, setLoggedTeacher] = useState(null);
+
+  // تحكم كل طالب في بوابة المعلم (التفاصيل، الإجراء الآخر، وتقرير التقييم)
+  const [openDetailsStudentId, setOpenDetailsStudentId] = useState("");
+  const [studentRowDrafts, setStudentRowDrafts] = useState({});
 
   const [studentCodeInput, setStudentCodeInput] = useState("");
   const [loggedStudent, setLoggedStudent] = useState(null);
@@ -215,7 +244,7 @@ export default function App() {
   const [parentCodeInput, setParentCodeInput] = useState("");
   const [linkedStudentForParent, setLinkedStudentForParent] = useState(null);
 
-  // نماذج الإضافة (إضافة الطالب تستخدم إيميل الطالب بدل أرقام الهواتف)
+  // نماذج إضافة معلم وطالب وموعد حلقة
   const [teacherForm, setTeacherForm] = useState({
     name: "",
     phone: "",
@@ -228,27 +257,13 @@ export default function App() {
     email: "",
     teacherId: "",
     plan: "مراجعة وحفظ منتظم",
+    scheduleDate: getTodayIsoDate(),
+    scheduleTime: "18:00",
+    scheduleDuration: 45,
+    scheduleTitle: "حلقة قرآن وتجويد",
   });
 
-  const [sessionForm, setSessionForm] = useState({
-    title: "حلقة قرآن وتجويد",
-    teacherId: "",
-    studentId: "",
-    date: getTodayIsoDate(),
-    time: "18:00",
-    duration: 45,
-    zoomUrl: DEFAULT_ZOOM_URL,
-  });
-
-  const [recordForm, setRecordForm] = useState({
-    studentId: "",
-    sessionId: "",
-    rating: "ممتاز",
-    action: "حضور وتسميع",
-    notes: "",
-  });
-
-  const sentTenMinRemindersRef = useRef(new Set());
+  const sentFiveMinRemindersRef = useRef(new Set());
   const isHydratingFromCloudRef = useRef(true);
   const lastLocalMutationAtRef = useRef(0);
 
@@ -330,37 +345,36 @@ export default function App() {
     }
   }, [data]);
 
+  // إرسال إشعار تلقائي للطالب قبل موعد الحلقة بـ 5 دقائق
   useEffect(() => {
-    const checkReminders = () => {
+    const checkFiveMinReminders = () => {
       const now = Date.now();
       const newAlerts = [];
 
       data.sessions.forEach((session) => {
-        if (session.status === "ملغاة") return;
+        if (session.status === "ملغي") return;
         const start = parseSessionDateTime(session.date, session.time);
         if (!start) return;
         const diffMinutes = (start.getTime() - now) / (1000 * 60);
-        const reminderKey = `${session.id}-10m`;
+        const reminderKey = `${session.id}-5m`;
 
         if (
           diffMinutes > 0 &&
-          diffMinutes <= 10 &&
-          !sentTenMinRemindersRef.current.has(reminderKey)
+          diffMinutes <= 5 &&
+          !sentFiveMinRemindersRef.current.has(reminderKey)
         ) {
-          sentTenMinRemindersRef.current.add(reminderKey);
+          sentFiveMinRemindersRef.current.add(reminderKey);
           const student = data.students.find((s) => s.id === session.studentId);
           newAlerts.push({
-            id: `notif-${Date.now()}-${session.id}`,
+            id: `notif-5m-${Date.now()}-${session.id}`,
             createdAt: new Date().toLocaleTimeString("ar-EG", {
               hour: "2-digit",
               minute: "2-digit",
             }),
             studentId: session.studentId,
             sessionId: session.id,
-            title: `تذكير قبل الحصة بـ 10 دقائق: ${session.title}`,
-            message: `تنبيه للطالب ${student?.name || "المشارك"}: تبدأ الحصة خلال ${Math.ceil(
-              diffMinutes
-            )} دقائق عبر زووم.`,
+            title: `تذكير: يتبقى 5 دقائق على موعد الحلقة (${session.title})`,
+            message: `تنبيه للطالب ${student?.name || "المشارك"}: تبدأ حلقتك الساعة ${session.time} بعد 5 دقائق، استعد للدخول.`,
             zoomUrl: session.zoomUrl || DEFAULT_ZOOM_URL,
             read: false,
           });
@@ -373,14 +387,14 @@ export default function App() {
             ...prev,
             notifications: [...newAlerts, ...prev.notifications],
           }),
-          "إرسال تذكير الحصة..."
+          "إرسال تذكير قبل الحلقة بـ 5 دقائق..."
         );
-        showToast("تم إرسال تذكير تلقائي قبل الحصة بـ 10 دقائق");
+        showToast("تم إرسال إشعار للطالب قبل الحلقة بـ 5 دقائق");
       }
     };
 
-    checkReminders();
-    const timer = setInterval(checkReminders, 30000);
+    checkFiveMinReminders();
+    const timer = setInterval(checkFiveMinReminders, 20000);
     return () => clearInterval(timer);
   }, [data.sessions, data.students]);
 
@@ -417,31 +431,32 @@ export default function App() {
     linkedStudentForParent,
   ]);
 
-  // حساب رابط الحلقة الموحد للمعلم والطالب
-  const resolveSessionZoomUrl = (session) => {
-    if (session?.zoomUrl && session.zoomUrl.trim()) {
-      return session.zoomUrl.trim();
-    }
-    const teacher = data.teachers.find((t) => t.id === session?.teacherId);
+  const resolveZoomUrlForStudent = (student, teacherIdOverride = "") => {
+    const targetTeacherId = teacherIdOverride || student?.teacherId;
+    const teacher = data.teachers.find((t) => t.id === targetTeacherId);
     if (teacher?.zoomUrl && teacher.zoomUrl.trim()) {
       return teacher.zoomUrl.trim();
     }
+    const existingSession = data.sessions.find(
+      (s) => s.studentId === student?.id && s.zoomUrl
+    );
+    if (existingSession?.zoomUrl) return existingSession.zoomUrl.trim();
     return DEFAULT_ZOOM_URL;
   };
 
-  // تفاصيل كل معلم في لوحة الإدارة
+  // بيانات كل معلم كاملة للإدارة
   const detailedTeachers = useMemo(() => {
     return data.teachers.map((teacher) => {
       const teacherSessions = data.sessions.filter(
-        (ses) => ses.teacherId === teacher.id && ses.status !== "ملغاة"
+        (ses) => ses.teacherId === teacher.id && ses.status !== "ملغي"
       );
-      const monthSessions = teacherSessions.filter((ses) =>
-        isDateInCurrentMonth(ses.date)
-      );
-      const monthMinutes = monthSessions.reduce(
+      const totalMinutes = teacherSessions.reduce(
         (sum, ses) => sum + (Number(ses.duration) || 0),
         0
       );
+      const monthMinutes = teacherSessions
+        .filter((ses) => isDateInCurrentMonth(ses.date))
+        .reduce((sum, ses) => sum + (Number(ses.duration) || 0), 0);
 
       const assignedStudents = data.students.filter(
         (st) => st.teacherId === teacher.id
@@ -453,14 +468,15 @@ export default function App() {
 
       const teacherRecords = data.records.filter(
         (rec) =>
+          rec.teacherId === teacher.id ||
           assignedStudentIds.has(rec.studentId) ||
           (rec.sessionId && teacherSessionIds.has(rec.sessionId))
       );
 
       return {
         ...teacher,
+        totalMinutes,
         monthMinutes,
-        monthSessionsCount: monthSessions.length,
         totalSessionsCount: teacherSessions.length,
         assignedStudents,
         teacherSessions,
@@ -469,7 +485,7 @@ export default function App() {
     });
   }, [data.teachers, data.sessions, data.students, data.records]);
 
-  // تفاصيل كل طالب في لوحة الإدارة
+  // بيانات كل طالب كاملة للإدارة
   const detailedStudents = useMemo(() => {
     return data.students.map((student) => {
       const primaryTeacher = data.teachers.find((t) => t.id === student.teacherId);
@@ -479,7 +495,7 @@ export default function App() {
       );
 
       const studentSessions = data.sessions.filter(
-        (ses) => ses.studentId === student.id && ses.status !== "ملغاة"
+        (ses) => ses.studentId === student.id && ses.status !== "ملغي"
       );
 
       const todayAttendanceCount =
@@ -510,6 +526,9 @@ export default function App() {
         teachersList.length > 0 ? teachersList.join(" ، ") : "غير محدد بعد";
 
       const studentAllRecords = data.records.filter((r) => r.studentId === student.id);
+      const studentNotifications = data.notifications.filter(
+        (n) => n.studentId === student.id
+      );
 
       return {
         ...student,
@@ -519,19 +538,50 @@ export default function App() {
         monthAttendanceCount,
         studentSessions,
         studentAllRecords,
+        studentNotifications,
       };
     });
-  }, [data.students, data.teachers, data.sessions, data.records]);
+  }, [data.students, data.teachers, data.sessions, data.records, data.notifications]);
 
-  const activeTeacherDetail = useMemo(() => {
-    if (!selectedTeacherId) return null;
-    return detailedTeachers.find((t) => t.id === selectedTeacherId) || null;
-  }, [detailedTeachers, selectedTeacherId]);
+  const inspectedTeacher = useMemo(() => {
+    if (!inspectedTeacherId) return null;
+    return detailedTeachers.find((t) => t.id === inspectedTeacherId) || null;
+  }, [detailedTeachers, inspectedTeacherId]);
 
-  const activeStudentDetail = useMemo(() => {
-    if (!selectedStudentId) return null;
-    return detailedStudents.find((s) => s.id === selectedStudentId) || null;
-  }, [detailedStudents, selectedStudentId]);
+  const inspectedStudent = useMemo(() => {
+    if (!inspectedStudentId) return null;
+    return detailedStudents.find((s) => s.id === inspectedStudentId) || null;
+  }, [detailedStudents, inspectedStudentId]);
+
+  // طلاب المعلم المسجل بالترتيب
+  const orderedTeacherStudents = useMemo(() => {
+    if (!loggedTeacher) return [];
+    const mine = data.students.filter((s) => s.teacherId === loggedTeacher.id);
+    return mine.length > 0 ? mine : data.students;
+  }, [data.students, loggedTeacher]);
+
+  const getDraftForStudent = (studentId) => {
+    return (
+      studentRowDrafts[studentId] || {
+        otherAction: OTHER_ACTIONS[0],
+        rating: "ممتاز",
+        notes: "",
+        scheduleDate: getTodayIsoDate(),
+        scheduleTime: "18:00",
+        scheduleDuration: 45,
+      }
+    );
+  };
+
+  const updateDraftForStudent = (studentId, patch) => {
+    setStudentRowDrafts((prev) => ({
+      ...prev,
+      [studentId]: {
+        ...getDraftForStudent(studentId),
+        ...patch,
+      },
+    }));
+  };
 
   const handleAdminLogin = (e) => {
     e.preventDefault();
@@ -587,7 +637,7 @@ export default function App() {
       ),
     }));
 
-    if (selectedTeacherId === teacherId) setSelectedTeacherId("");
+    if (inspectedTeacherId === teacherId) setInspectedTeacherId("");
     if (loggedTeacher?.id === teacherId) setLoggedTeacher(null);
     showToast(`تم حذف المعلم "${teacherName}" ومزامنة التغيير`);
   };
@@ -595,18 +645,38 @@ export default function App() {
   const handleAddStudent = async (e) => {
     e.preventDefault();
     if (!studentForm.name.trim()) return showToast("يرجى إدخال اسم الطالب");
+    const newStudentId = `std-${Date.now()}`;
+    const assignedTeacherId = studentForm.teacherId || data.teachers[0]?.id || "";
+    const zoomUrl = resolveZoomUrlForStudent(
+      { id: newStudentId, teacherId: assignedTeacherId },
+      assignedTeacherId
+    );
+
     const newStudent = {
-      id: `std-${Date.now()}`,
+      id: newStudentId,
       code: generateCode("STD"),
       name: studentForm.name.trim(),
       email: studentForm.email.trim(),
-      teacherId: studentForm.teacherId || data.teachers[0]?.id || "",
+      teacherId: assignedTeacherId,
       plan: studentForm.plan.trim() || "مراجعة وحفظ منتظم",
+    };
+
+    const initialSession = {
+      id: `ses-${Date.now()}`,
+      title: studentForm.scheduleTitle.trim() || "حلقة قرآن وتجويد",
+      teacherId: assignedTeacherId,
+      studentId: newStudentId,
+      date: studentForm.scheduleDate || getTodayIsoDate(),
+      time: studentForm.scheduleTime || "18:00",
+      duration: Number(studentForm.scheduleDuration) || 45,
+      zoomUrl,
+      status: "مجدولة",
     };
 
     await commitDataUpdate((prev) => ({
       ...prev,
       students: [...prev.students, newStudent],
+      sessions: [initialSession, ...prev.sessions],
     }));
 
     setStudentForm({
@@ -614,13 +684,17 @@ export default function App() {
       email: "",
       teacherId: studentForm.teacherId,
       plan: "مراجعة وحفظ منتظم",
+      scheduleDate: getTodayIsoDate(),
+      scheduleTime: "18:00",
+      scheduleDuration: 45,
+      scheduleTitle: "حلقة قرآن وتجويد",
     });
-    showToast(`تم إنشاء حساب الطالب بكود: ${newStudent.code}`);
+    showToast(`تم إضافة الطالب بكود: ${newStudent.code}`);
   };
 
   const handleDeleteStudent = async (studentId, studentName) => {
     const confirmed = window.confirm(
-      `هل أنت متأكد من حذف الطالب "${studentName}" لانتهاء فترته في المركز؟ سيتم حذف حصصه وسجلاته وتنبيهاته.`
+      `هل أنت متأكد من حذف الطالب "${studentName}" لانتهاء فترته في المركز؟`
     );
     if (!confirmed) return;
 
@@ -632,7 +706,7 @@ export default function App() {
       notifications: prev.notifications.filter((n) => n.studentId !== studentId),
     }));
 
-    if (selectedStudentId === studentId) setSelectedStudentId("");
+    if (inspectedStudentId === studentId) setInspectedStudentId("");
     if (loggedStudent?.id === studentId) {
       setLoggedStudent(null);
       setStudentCodeInput("");
@@ -652,103 +726,192 @@ export default function App() {
     const found = latest.teachers.find((t) => t.code.toUpperCase() === code);
     if (found) {
       setLoggedTeacher(found);
-      setSessionForm((prev) => ({
-        ...prev,
-        teacherId: found.id,
-        zoomUrl: found.zoomUrl || DEFAULT_ZOOM_URL,
-      }));
       showToast(`أهلاً بك أستاذ ${found.name}`);
     } else {
       showToast("كود المعلم غير موجود، تأكد من الكود أو أعد المحاولة");
     }
   };
 
-  const handleCreateSession = async (e) => {
-    e.preventDefault();
-    const activeTeacherId =
-      loggedTeacher?.id || sessionForm.teacherId || data.teachers[0]?.id || "";
-    const activeStudentId = sessionForm.studentId || data.students[0]?.id || "";
-    const teacherObj = data.teachers.find((t) => t.id === activeTeacherId);
+  // المعلم يضغط "بدء الحلقة" لطالب معين فيفتح برنامج Zoom مباشرة
+  const handleTeacherStartStudentEpisode = async (student) => {
+    const zoomUrl = resolveZoomUrlForStudent(student, loggedTeacher?.id);
+    const existing = data.sessions.find((s) => s.studentId === student.id);
 
-    const newSession = {
-      id: `ses-${Date.now()}`,
-      title: sessionForm.title.trim() || "حلقة قرآن وتجويد",
-      teacherId: activeTeacherId,
-      studentId: activeStudentId,
-      date: sessionForm.date,
-      time: sessionForm.time,
-      duration: Number(sessionForm.duration) || 45,
-      zoomUrl:
-        sessionForm.zoomUrl.trim() || teacherObj?.zoomUrl || DEFAULT_ZOOM_URL,
-      status: "مجدولة",
-    };
+    await commitDataUpdate((prev) => {
+      const hasSession = prev.sessions.some((s) => s.studentId === student.id);
+      const updatedSessions = hasSession
+        ? prev.sessions.map((s) =>
+            s.studentId === student.id
+              ? { ...s, status: "جارية الآن", zoomUrl, teacherId: loggedTeacher?.id || s.teacherId }
+              : s
+          )
+        : [
+            {
+              id: `ses-${Date.now()}-${student.id}`,
+              title: `حلقة ${student.name}`,
+              teacherId: loggedTeacher?.id || "",
+              studentId: student.id,
+              date: getTodayIsoDate(),
+              time: new Date().toLocaleTimeString("en-GB", {
+                hour: "2-digit",
+                minute: "2-digit",
+              }),
+              duration: 45,
+              zoomUrl,
+              status: "جارية الآن",
+            },
+            ...prev.sessions,
+          ];
 
-    await commitDataUpdate((prev) => ({
-      ...prev,
-      sessions: [newSession, ...prev.sessions],
-    }));
+      return {
+        ...prev,
+        sessions: updatedSessions,
+        notifications: [
+          {
+            id: `notif-start-${Date.now()}-${student.id}`,
+            createdAt: new Date().toLocaleTimeString("ar-EG", {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+            studentId: student.id,
+            sessionId: existing?.id || "",
+            title: `بدأت الحلقة الآن مع المعلم ${loggedTeacher?.name || ""}`,
+            message: "المعلم بدأ الحلقة على زووم، اضغط بدء الحلقة الآن للانضمام.",
+            zoomUrl,
+            read: false,
+          },
+          ...prev.notifications,
+        ],
+      };
+    });
 
-    showToast("تم جدولة الحصة وربطها برابط زووم");
+    window.open(zoomUrl, "_blank", "noopener,noreferrer");
+    showToast(`تم فتح زووم لبدء الحلقة مع ${student.name}`);
   };
 
-  // المعلم يضغط "بدء الحصة الآن" فيفتح Zoom ويحدّث حالة الحلقة للطالب
-  const handleTeacherStartSessionNow = async (session) => {
-    const url = resolveSessionZoomUrl(session);
+  // تطبيق إجراء آخر للطالب (ملغي / غياب المعلم / غياب الطالب / اعتذار)
+  const handleApplyOtherAction = async (student) => {
+    const draft = getDraftForStudent(student.id);
+    const chosenAction = draft.otherAction || OTHER_ACTIONS[0];
+    const zoomUrl = resolveZoomUrlForStudent(student, loggedTeacher?.id);
+
     await commitDataUpdate((prev) => ({
       ...prev,
       sessions: prev.sessions.map((s) =>
-        s.id === session.id ? { ...s, status: "جارية الآن", zoomUrl: url } : s
+        s.studentId === student.id && s.status !== "مكتملة"
+          ? { ...s, status: chosenAction }
+          : s
       ),
+      records: [
+        {
+          id: `rec-act-${Date.now()}-${student.id}`,
+          studentId: student.id,
+          teacherId: loggedTeacher?.id || "",
+          rating: chosenAction,
+          action: chosenAction,
+          notes: draft.notes.trim() || `إجراء مسجل بواسطة المعلم: ${chosenAction}`,
+          date: getTodayIsoDate(),
+        },
+        ...prev.records,
+      ],
       notifications: [
         {
-          id: `notif-start-${Date.now()}`,
+          id: `notif-act-${Date.now()}-${student.id}`,
           createdAt: new Date().toLocaleTimeString("ar-EG", {
             hour: "2-digit",
             minute: "2-digit",
           }),
-          studentId: session.studentId,
-          sessionId: session.id,
-          title: `بدأت الحصة الآن: ${session.title}`,
-          message: "المعلم بدأ الحصة الآن على زووم، اضغط بدء الحصة الآن للدخول معه.",
-          zoomUrl: url,
+          studentId: student.id,
+          title: `تحديث حالة الحلقة: ${chosenAction}`,
+          message: `تم تسجيل إجراء (${chosenAction}) للطالب ${student.name}.`,
+          zoomUrl,
           read: false,
         },
         ...prev.notifications,
       ],
     }));
-    window.open(url, "_blank", "noopener,noreferrer");
-    showToast("تم بدء الحصة وفتح زووم للطالب والمعلم");
+
+    showToast(`تم تسجيل الإجراء (${chosenAction}) للطالب ${student.name}`);
   };
 
-  // الطالب أو ولي الأمر يضغط "بدء الحصة الآن" فيدخل على نفس حلقة Zoom التي عند المعلم
-  const handleStudentJoinSessionNow = (session) => {
-    const url = resolveSessionZoomUrl(session);
-    window.open(url, "_blank", "noopener,noreferrer");
-    showToast("جاري الدخول إلى نفس حلقة الزووم الخاصة بالمعلم");
+  // تحديث موعد الحلقة للطالب من داخل التفاصيل
+  const handleUpdateStudentSchedule = async (student) => {
+    const draft = getDraftForStudent(student.id);
+    const zoomUrl = resolveZoomUrlForStudent(student, loggedTeacher?.id);
+
+    await commitDataUpdate((prev) => {
+      const existingIndex = prev.sessions.findIndex(
+        (s) => s.studentId === student.id && s.status !== "ملغي"
+      );
+      const nextSession = {
+        id: existingIndex >= 0 ? prev.sessions[existingIndex].id : `ses-${Date.now()}-${student.id}`,
+        title:
+          existingIndex >= 0
+            ? prev.sessions[existingIndex].title
+            : `حلقة ${student.name}`,
+        teacherId: loggedTeacher?.id || student.teacherId || "",
+        studentId: student.id,
+        date: draft.scheduleDate || getTodayIsoDate(),
+        time: draft.scheduleTime || "18:00",
+        duration: Number(draft.scheduleDuration) || 45,
+        zoomUrl,
+        status: "مجدولة",
+      };
+
+      const nextSessions =
+        existingIndex >= 0
+          ? prev.sessions.map((s, i) => (i === existingIndex ? nextSession : s))
+          : [nextSession, ...prev.sessions];
+
+      return {
+        ...prev,
+        sessions: nextSessions,
+      };
+    });
+
+    showToast(`تم تحديث موعد الحلقة للطالب ${student.name}`);
   };
 
-  const handleAddRecord = async (e) => {
-    e.preventDefault();
-    const targetStudentId = recordForm.studentId || data.students[0]?.id || "";
-    if (!targetStudentId) return showToast("اختر طالباً أولاً");
+  // إرسال التقرير إلى الطالب (ويظهر تلقائياً للطالب وولي الأمر)
+  const handleSendReportToStudent = async (student) => {
+    const draft = getDraftForStudent(student.id);
+    const zoomUrl = resolveZoomUrlForStudent(student, loggedTeacher?.id);
 
-    const newRecord = {
-      id: `rec-${Date.now()}`,
-      studentId: targetStudentId,
-      sessionId: recordForm.sessionId || "",
-      rating: recordForm.rating,
-      action: recordForm.action,
-      notes: recordForm.notes.trim(),
+    const reportItem = {
+      id: `rec-rep-${Date.now()}-${student.id}`,
+      studentId: student.id,
+      teacherId: loggedTeacher?.id || "",
+      action: "تقييم وتقرير الحلقة",
+      rating: draft.rating || "ممتاز",
+      notes: draft.notes.trim(),
       date: getTodayIsoDate(),
+      sentToStudent: true,
     };
 
     await commitDataUpdate((prev) => ({
       ...prev,
-      records: [newRecord, ...prev.records],
+      records: [reportItem, ...prev.records],
+      notifications: [
+        {
+          id: `notif-rep-${Date.now()}-${student.id}`,
+          createdAt: new Date().toLocaleTimeString("ar-EG", {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+          studentId: student.id,
+          title: `تقرير جديد من المعلم (${reportItem.rating})`,
+          message: reportItem.notes
+            ? `${reportItem.notes}`
+            : `تم إرسال تقييم (${reportItem.rating}) للطالب ${student.name}.`,
+          zoomUrl,
+          read: false,
+        },
+        ...prev.notifications,
+      ],
     }));
 
-    setRecordForm((prev) => ({ ...prev, notes: "" }));
-    showToast("تم تسجيل التقييم والمتابعة بنجاح");
+    updateDraftForStudent(student.id, { notes: "" });
+    showToast(`تم إرسال التقرير إلى الطالب ${student.name}`);
   };
 
   const handleStudentLogin = async (e) => {
@@ -773,7 +936,7 @@ export default function App() {
   const handleParentLogin = async (e) => {
     e.preventDefault();
     const code = parentCodeInput.trim().toUpperCase();
-    if (!code) return showToast("يرجى إدخال كود المتابعة المرسل من الإدارة");
+    if (!code) return showToast("يرجى إدخال الكود المرسل من الإدارة");
 
     setSyncStatus("جاري التحقق من الكود...");
     const latest = (await fetchCloudState()) || data;
@@ -787,7 +950,7 @@ export default function App() {
     );
     if (found) {
       setLinkedStudentForParent(found);
-      showToast(`تم فتح متابعة الطالب: ${found.name}`);
+      showToast(`تم فتح تقييمات ومتابعة الطالب: ${found.name}`);
     } else {
       showToast("الكود غير صحيح أو غير مسجل");
     }
@@ -795,19 +958,22 @@ export default function App() {
 
   const activeStudentObj = loggedStudent || linkedStudentForParent;
 
-  const studentSessions = activeStudentObj
+  const studentScheduleList = activeStudentObj
     ? data.sessions.filter(
         (s) =>
-          s.studentId === activeStudentObj.id ||
-          (!s.studentId && (!activeStudentObj.teacherId || s.teacherId === activeStudentObj.teacherId))
+          s.status !== "ملغي" &&
+          (s.studentId === activeStudentObj.id ||
+            (!s.studentId &&
+              (!activeStudentObj.teacherId ||
+                s.teacherId === activeStudentObj.teacherId)))
       )
     : [];
 
-  const studentRecords = activeStudentObj
+  const studentEvaluationsList = activeStudentObj
     ? data.records.filter((r) => r.studentId === activeStudentObj.id)
     : [];
 
-  const studentNotifications = activeStudentObj
+  const studentNotificationsList = activeStudentObj
     ? data.notifications.filter(
         (n) => n.studentId === activeStudentObj.id || !n.studentId
       )
@@ -818,7 +984,7 @@ export default function App() {
       dir="rtl"
       className="relative min-h-screen bg-[#FAF6EE] text-[#102E22] font-sans selection:bg-[#D4AF37]/30"
     >
-      {/* شعار المركز في الخلفية (يظهر تلقائياً عند وجود /logo.png) */}
+      {/* شعار المركز في الخلفية */}
       {logoAvailable && (
         <div
           aria-hidden="true"
@@ -843,13 +1009,12 @@ export default function App() {
           <p className="mt-4 max-w-xl text-lg font-bold leading-relaxed text-[#FAF6EE] md:text-xl">
             اللهم اجعل القرآن ربيع قلبي وجلاء همي وحزني
           </p>
-          <p className="mt-2 text-xs text-[#E8DFC8]">{CENTER_NAME}</p>
           <button
             type="button"
             onClick={() => setShowSplash(false)}
             className="mt-7 rounded-xl border border-[#D4AF37] bg-[#124E3D] px-6 py-2.5 text-sm font-bold text-[#F7D774] transition hover:bg-[#D4AF37] hover:text-[#0B3B2E]"
           >
-            متابعة إلى المنصة
+            متابعة
           </button>
         </div>
       )}
@@ -870,23 +1035,14 @@ export default function App() {
                   منصة {CENTER_NAME} التعليمية
                 </h1>
                 <p className="text-xs text-[#E8DFC8]">
-                  تحفيظ • تجويد • متابعة فورية عبر جميع الأجهزة ({CENTER_EMAIL})
+                  تحفيظ • تجويد • متابعة فورية ({CENTER_EMAIL})
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowSplash(true)}
-                className="rounded-full border border-[#D4AF37]/40 bg-[#124E3D] px-3 py-1 text-xs font-semibold text-[#FAF6EE] hover:border-[#D4AF37]"
-              >
-                الرسالة الإيمانية
-              </button>
-              <span className="rounded-full border border-[#D4AF37]/60 bg-[#124E3D] px-3 py-1 text-xs font-semibold text-[#F7D774]">
-                {syncStatus}
-              </span>
-            </div>
+            <span className="rounded-full border border-[#D4AF37]/60 bg-[#124E3D] px-3 py-1 text-xs font-semibold text-[#F7D774]">
+              {syncStatus}
+            </span>
           </div>
 
           <div className="border-t border-[#D4AF37]/25 bg-[#072920]">
@@ -946,34 +1102,28 @@ export default function App() {
         )}
 
         <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
-          {/* بوابة الطالب */}
+          {/* قسم الطالب */}
           {role === "student" && (
             <section className="space-y-6">
               {!loggedStudent ? (
                 <div className="mx-auto max-w-md rounded-2xl border border-[#D4AF37]/50 bg-[#FFFDF9]/95 p-6 shadow-sm">
                   <h2 className="text-xl font-bold text-[#0B3B2E]">دخول الطالب بالكود</h2>
                   <p className="mt-1 text-sm text-[#4A6358]">
-                    أدخل الكود الذي أرسلته لك الإدارة للدخول إلى حسابك وحصصك.
+                    أدخل الكود الذي أرسلته لك الإدارة للدخول إلى مواعيدك وتقاريرك.
                   </p>
-
                   <form onSubmit={handleStudentLogin} className="mt-4 space-y-4">
-                    <div>
-                      <label className="mb-1 block text-sm font-semibold text-[#0B3B2E]">
-                        كود الطالب
-                      </label>
-                      <input
-                        type="text"
-                        value={studentCodeInput}
-                        onChange={(e) => setStudentCodeInput(e.target.value)}
-                        placeholder="مثال: STD-12345"
-                        className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-4 py-2.5 text-sm font-semibold uppercase focus:border-[#0B3B2E] focus:outline-none"
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      value={studentCodeInput}
+                      onChange={(e) => setStudentCodeInput(e.target.value)}
+                      placeholder="مثال: STD-12345"
+                      className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-4 py-2.5 text-sm font-semibold uppercase focus:border-[#0B3B2E] focus:outline-none"
+                    />
                     <button
                       type="submit"
-                      className="w-full rounded-xl bg-[#0B3B2E] px-4 py-2.5 text-sm font-bold text-[#F7D774] transition hover:bg-[#124E3D]"
+                      className="w-full rounded-xl bg-[#0B3B2E] px-4 py-2.5 text-sm font-bold text-[#F7D774] hover:bg-[#124E3D]"
                     >
-                      دخول إلى حسابي
+                      دخول
                     </button>
                   </form>
                 </div>
@@ -982,15 +1132,12 @@ export default function App() {
                   <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#D4AF37]/50 bg-[#FFFDF9]/95 p-5 shadow-sm">
                     <div>
                       <span className="rounded-md border border-[#D4AF37]/50 bg-[#FAF6EE] px-2.5 py-0.5 text-xs font-bold text-[#0B3B2E]">
-                        الكود: {loggedStudent.code}
+                        {loggedStudent.code}
                       </span>
                       <h2 className="mt-1.5 text-xl font-bold text-[#0B3B2E]">
                         مرحباً يا {loggedStudent.name}
                       </h2>
-                      <p className="text-sm text-[#4A6358]">
-                        البرنامج: {loggedStudent.plan}
-                        {loggedStudent.email ? ` • ${loggedStudent.email}` : ""}
-                      </p>
+                      <p className="text-sm text-[#4A6358]">البرنامج: {loggedStudent.plan}</p>
                     </div>
                     <button
                       type="button"
@@ -998,40 +1145,110 @@ export default function App() {
                         setLoggedStudent(null);
                         setStudentCodeInput("");
                       }}
-                      className="rounded-xl border border-[#0B3B2E]/30 px-4 py-2 text-sm font-semibold text-[#0B3B2E] hover:bg-[#FAF6EE]"
+                      className="rounded-xl border border-[#0B3B2E]/30 px-4 py-2 text-sm font-semibold text-[#0B3B2E]"
                     >
-                      تسجيل الخروج
+                      خروج
                     </button>
                   </div>
 
+                  {/* جدول المواعيد الخاصة بالطالب */}
+                  <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm">
+                    <h3 className="text-lg font-bold text-[#0B3B2E]">جدول المواعيد الخاصة بي</h3>
+                    <p className="mt-0.5 text-xs text-[#4A6358]">
+                      يظهر زر (بدء الحلقة الآن) رصاصياً قبل الموعد بنصف ساعة، ويتحول للأزرق عند دخول وقت الحلقة، ويصلك إشعار قبل الحلقة بـ 5 دقائق.
+                    </p>
+
+                    <div className="mt-4 overflow-x-auto">
+                      <table className="w-full border-collapse text-right text-sm">
+                        <thead>
+                          <tr className="border-b border-[#D4AF37]/40 bg-[#FAF6EE] text-[#0B3B2E]">
+                            <th className="p-3 font-bold">الحلقة</th>
+                            <th className="p-3 font-bold">التاريخ</th>
+                            <th className="p-3 font-bold">الموعد</th>
+                            <th className="p-3 font-bold">المدة</th>
+                            <th className="p-3 font-bold">الدخول</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {studentScheduleList.length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="p-4 text-center text-[#5C7268]">
+                                لا توجد مواعيد مجدولة حالياً.
+                              </td>
+                            </tr>
+                          ) : (
+                            studentScheduleList.map((ses) => {
+                              const btnState = getStudentJoinButtonState(ses, nowMs);
+                              const zoomUrl = resolveZoomUrlForStudent(
+                                loggedStudent,
+                                ses.teacherId
+                              );
+
+                              return (
+                                <tr
+                                  key={ses.id}
+                                  className="border-b border-[#EFE6CE] hover:bg-[#FAF6EE]/60"
+                                >
+                                  <td className="p-3 font-bold text-[#0B3B2E]">{ses.title}</td>
+                                  <td className="p-3 text-xs">{ses.date}</td>
+                                  <td className="p-3 font-semibold">{ses.time}</td>
+                                  <td className="p-3 text-xs">{ses.duration} دقيقة</td>
+                                  <td className="p-3">
+                                    {btnState.mode === "blue" && (
+                                      <a
+                                        href={zoomUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-block rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow transition hover:bg-blue-700"
+                                      >
+                                        {btnState.label}
+                                      </a>
+                                    )}
+                                    {btnState.mode === "gray" && (
+                                      <a
+                                        href={zoomUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-block rounded-xl bg-gray-400 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-gray-500"
+                                      >
+                                        {btnState.label}
+                                      </a>
+                                    )}
+                                    {btnState.mode === "hidden" && (
+                                      <span className="text-xs text-[#6B8076]">
+                                        يظهر قبل الموعد بـ 30 دقيقة
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* إشعارات قبل الحلقة بـ 5 دقائق والتقارير المرسلة */}
                   <div className="grid gap-6 md:grid-cols-2">
                     <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm">
-                      <h3 className="text-lg font-bold text-[#0B3B2E]">حصصي ومواعيد زووم</h3>
-                      <div className="mt-4 space-y-3">
-                        {studentSessions.length === 0 ? (
-                          <p className="text-sm text-[#5C7268]">لا توجد حصص مجدولة حالياً.</p>
+                      <h3 className="text-lg font-bold text-[#0B3B2E]">
+                        إشعارات المواعيد (قبل الحلقة بـ 5 دقائق)
+                      </h3>
+                      <div className="mt-4 space-y-2.5">
+                        {studentNotificationsList.length === 0 ? (
+                          <p className="text-sm text-[#5C7268]">لا توجد إشعارات حالياً.</p>
                         ) : (
-                          studentSessions.map((ses) => (
+                          studentNotificationsList.map((n) => (
                             <div
-                              key={ses.id}
-                              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3.5"
+                              key={n.id}
+                              className="rounded-xl border border-[#D4AF37]/40 bg-[#FAF6EE] p-3"
                             >
-                              <div>
-                                <p className="font-bold text-[#0B3B2E]">{ses.title}</p>
-                                <p className="text-xs text-[#4A6358]">
-                                  {ses.date} • الساعة {ses.time} • {ses.duration} دقيقة
-                                </p>
-                                <span className="mt-1 inline-block rounded bg-[#0B3B2E]/10 px-2 py-0.5 text-xs font-semibold text-[#0B3B2E]">
-                                  {ses.status}
-                                </span>
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs font-bold text-[#0B3B2E]">{n.title}</p>
+                                <span className="text-[11px] text-[#5C7268]">{n.createdAt}</span>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleStudentJoinSessionNow(ses)}
-                                className="rounded-xl bg-[#0B3B2E] px-3.5 py-2 text-xs font-bold text-[#F7D774] hover:bg-[#124E3D]"
-                              >
-                                بدء الحصة الآن
-                              </button>
+                              <p className="mt-1 text-xs text-[#4A6358]">{n.message}</p>
                             </div>
                           ))
                         )}
@@ -1040,51 +1257,31 @@ export default function App() {
 
                     <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm">
                       <h3 className="text-lg font-bold text-[#0B3B2E]">
-                        التنبيهات والتذكيرات (قبل الحصة بـ 10 دقائق)
+                        التقييمات والتقارير المرسلة من المعلم
                       </h3>
-                      <div className="mt-4 space-y-3">
-                        {studentNotifications.length === 0 ? (
-                          <p className="text-sm text-[#5C7268]">لا توجد تنبيهات جديدة.</p>
+                      <div className="mt-4 space-y-2.5">
+                        {studentEvaluationsList.length === 0 ? (
+                          <p className="text-sm text-[#5C7268]">لا توجد تقارير مرسلة بعد.</p>
                         ) : (
-                          studentNotifications.map((n) => (
+                          studentEvaluationsList.map((rec) => (
                             <div
-                              key={n.id}
-                              className="rounded-xl border border-[#D4AF37]/40 bg-[#FAF6EE] p-3.5"
+                              key={rec.id}
+                              className="rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3 text-sm"
                             >
                               <div className="flex items-center justify-between">
-                                <p className="text-sm font-bold text-[#0B3B2E]">{n.title}</p>
-                                <span className="text-xs text-[#5C7268]">{n.createdAt}</span>
+                                <span className="font-bold text-[#0B3B2E]">{rec.action}</span>
+                                <span className="text-xs text-[#5C7268]">{rec.date}</span>
                               </div>
-                              <p className="mt-1 text-xs text-[#4A6358]">{n.message}</p>
+                              <p className="mt-1 text-xs font-bold text-[#8F6A0E]">
+                                التقييم: {rec.rating}
+                              </p>
+                              {rec.notes && (
+                                <p className="mt-1 text-xs text-[#4A6358]">{rec.notes}</p>
+                              )}
                             </div>
                           ))
                         )}
                       </div>
-                    </div>
-                  </div>
-
-                  <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm">
-                    <h3 className="text-lg font-bold text-[#0B3B2E]">سجل التسميع والمتابعة</h3>
-                    <div className="mt-4 space-y-2.5">
-                      {studentRecords.length === 0 ? (
-                        <p className="text-sm text-[#5C7268]">لم يتم تسجيل تقييمات بعد.</p>
-                      ) : (
-                        studentRecords.map((rec) => (
-                          <div
-                            key={rec.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3 text-sm"
-                          >
-                            <div>
-                              <span className="font-bold text-[#0B3B2E]">{rec.action}</span> •{" "}
-                              <span className="font-semibold text-[#9A7415]">
-                                التقدير: {rec.rating}
-                              </span>
-                              {rec.notes && <p className="mt-1 text-xs text-[#4A6358]">{rec.notes}</p>}
-                            </div>
-                            <span className="text-xs text-[#5C7268]">{rec.date}</span>
-                          </div>
-                        ))
-                      )}
                     </div>
                   </div>
                 </div>
@@ -1092,14 +1289,14 @@ export default function App() {
             </section>
           )}
 
-          {/* بوابة ولي الأمر */}
+          {/* قسم ولي الأمر: يرى التقييمات التي أرسلها المعلم للطالب */}
           {role === "parent" && (
             <section className="space-y-6">
               {!linkedStudentForParent ? (
                 <div className="mx-auto max-w-md rounded-2xl border border-[#D4AF37]/50 bg-[#FFFDF9]/95 p-6 shadow-sm">
                   <h2 className="text-xl font-bold text-[#0B3B2E]">دخول ولي الأمر بالكود</h2>
                   <p className="mt-1 text-sm text-[#4A6358]">
-                    أدخل الكود الذي أرسلته الإدارة لمتابعة حصص وتقييمات الطالب.
+                    أدخل الكود الذي أرسلته الإدارة للاطلاع على تقييمات المعلم للطالب.
                   </p>
                   <form onSubmit={handleParentLogin} className="mt-4 space-y-4">
                     <input
@@ -1113,7 +1310,7 @@ export default function App() {
                       type="submit"
                       className="w-full rounded-xl bg-[#0B3B2E] px-4 py-2.5 text-sm font-bold text-[#F7D774] hover:bg-[#124E3D]"
                     >
-                      عرض متابعة الطالب
+                      عرض تقييمات الطالب
                     </button>
                   </form>
                 </div>
@@ -1122,10 +1319,10 @@ export default function App() {
                   <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#D4AF37]/50 bg-[#FFFDF9]/95 p-5 shadow-sm">
                     <div>
                       <span className="rounded-md border border-[#D4AF37]/50 bg-[#FAF6EE] px-2.5 py-0.5 text-xs font-bold text-[#0B3B2E]">
-                        كود الطالب: {linkedStudentForParent.code}
+                        {linkedStudentForParent.code}
                       </span>
                       <h2 className="mt-1.5 text-xl font-bold text-[#0B3B2E]">
-                        متابعة الطالب: {linkedStudentForParent.name}
+                        تقييمات الطالب: {linkedStudentForParent.name}
                       </h2>
                       <p className="text-sm text-[#4A6358]">البرنامج: {linkedStudentForParent.plan}</p>
                     </div>
@@ -1142,56 +1339,40 @@ export default function App() {
                   </div>
 
                   <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm">
-                    <h3 className="text-lg font-bold text-[#0B3B2E]">حصص الطالب على زووم</h3>
+                    <h3 className="text-lg font-bold text-[#0B3B2E]">
+                      التقييمات التي أرسلها المعلم للطالب
+                    </h3>
                     <div className="mt-4 space-y-3">
-                      {studentSessions.length === 0 ? (
-                        <p className="text-sm text-[#5C7268]">لا توجد حصص مسجلة حالياً.</p>
+                      {studentEvaluationsList.length === 0 ? (
+                        <p className="text-sm text-[#5C7268]">
+                          لم يرسل المعلم تقييمات لهذا الطالب حتى الآن.
+                        </p>
                       ) : (
-                        studentSessions.map((ses) => (
-                          <div
-                            key={ses.id}
-                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3.5"
-                          >
-                            <div>
-                              <p className="font-bold text-[#0B3B2E]">{ses.title}</p>
-                              <p className="text-xs text-[#4A6358]">
-                                {ses.date} • الساعة {ses.time} • الحالة: {ses.status}
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleStudentJoinSessionNow(ses)}
-                              className="rounded-xl bg-[#0B3B2E] px-3.5 py-2 text-xs font-bold text-[#F7D774] hover:bg-[#124E3D]"
+                        studentEvaluationsList.map((rec) => {
+                          const tchObj = data.teachers.find((t) => t.id === rec.teacherId);
+                          return (
+                            <div
+                              key={rec.id}
+                              className="rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-4 text-sm"
                             >
-                              بدء الحصة الآن
-                            </button>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm">
-                    <h3 className="text-lg font-bold text-[#0B3B2E]">سجل التقييمات والمتابعة</h3>
-                    <div className="mt-4 space-y-2.5">
-                      {studentRecords.length === 0 ? (
-                        <p className="text-sm text-[#5C7268]">لا توجد تقارير مسجلة بعد.</p>
-                      ) : (
-                        studentRecords.map((rec) => (
-                          <div
-                            key={rec.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3 text-sm"
-                          >
-                            <div>
-                              <span className="font-bold text-[#0B3B2E]">{rec.action}</span> •{" "}
-                              <span className="font-semibold text-[#9A7415]">
-                                التقدير: {rec.rating}
-                              </span>
-                              {rec.notes && <p className="mt-1 text-xs text-[#4A6358]">{rec.notes}</p>}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-[#0B3B2E]">{rec.action}</span>
+                                <span className="text-xs text-[#5C7268]">{rec.date}</span>
+                              </div>
+                              <p className="mt-1 text-sm font-extrabold text-[#8F6A0E]">
+                                التقييم: {rec.rating}
+                              </p>
+                              {tchObj && (
+                                <p className="mt-0.5 text-xs text-[#4A6358]">
+                                  المعلم: أستاذ {tchObj.name}
+                                </p>
+                              )}
+                              {rec.notes && (
+                                <p className="mt-1.5 text-xs text-[#102E22]">{rec.notes}</p>
+                              )}
                             </div>
-                            <span className="text-xs text-[#5C7268]">{rec.date}</span>
-                          </div>
-                        ))
+                          );
+                        })
                       )}
                     </div>
                   </div>
@@ -1200,14 +1381,14 @@ export default function App() {
             </section>
           )}
 
-          {/* بوابة المعلم */}
+          {/* قسم المعلم: طلابه بالترتيب وتحت كل طالب (التفاصيل، بدء الحلقة، الإجراءات الأخرى، إرسال التقرير) */}
           {role === "teacher" && (
             <section className="space-y-6">
               {!loggedTeacher ? (
                 <div className="mx-auto max-w-md rounded-2xl border border-[#D4AF37]/50 bg-[#FFFDF9]/95 p-6 shadow-sm">
                   <h2 className="text-xl font-bold text-[#0B3B2E]">دخول المعلم بالكود</h2>
                   <p className="mt-1 text-sm text-[#4A6358]">
-                    أدخل الكود الذي أرسلته لك الإدارة لفتح حصص زووم وتسجيل المتابعة.
+                    أدخل الكود الذي أرسلته لك الإدارة لعرض طلابك وإدارة الحلقات والتقارير.
                   </p>
                   <form onSubmit={handleTeacherLogin} className="mt-4 space-y-4">
                     <input
@@ -1221,7 +1402,7 @@ export default function App() {
                       type="submit"
                       className="w-full rounded-xl bg-[#0B3B2E] px-4 py-2.5 text-sm font-bold text-[#F7D774] hover:bg-[#124E3D]"
                     >
-                      دخول بوابة المعلم
+                      دخول
                     </button>
                   </form>
                 </div>
@@ -1243,182 +1424,244 @@ export default function App() {
                     </button>
                   </div>
 
-                  <div className="grid gap-6 lg:grid-cols-2">
-                    <form
-                      onSubmit={handleCreateSession}
-                      className="space-y-3 rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm"
-                    >
-                      <h3 className="text-lg font-bold text-[#0B3B2E]">جدولة حصة زووم جديدة</h3>
-                      <input
-                        type="text"
-                        value={sessionForm.title}
-                        onChange={(e) => setSessionForm({ ...sessionForm, title: e.target.value })}
-                        placeholder="عنوان الحلقة"
-                        className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3.5 py-2 text-sm"
-                      />
-                      <select
-                        value={sessionForm.studentId}
-                        onChange={(e) =>
-                          setSessionForm({ ...sessionForm, studentId: e.target.value })
-                        }
-                        className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3.5 py-2 text-sm"
-                      >
-                        <option value="">جميع الطلاب / اختر طالباً</option>
-                        {data.students.map((st) => (
-                          <option key={st.id} value={st.id}>
-                            {st.name} ({st.code})
-                          </option>
-                        ))}
-                      </select>
-                      <div className="grid grid-cols-3 gap-2">
-                        <input
-                          type="date"
-                          value={sessionForm.date}
-                          onChange={(e) => setSessionForm({ ...sessionForm, date: e.target.value })}
-                          className="rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-2.5 py-2 text-sm"
-                        />
-                        <input
-                          type="time"
-                          value={sessionForm.time}
-                          onChange={(e) => setSessionForm({ ...sessionForm, time: e.target.value })}
-                          className="rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-2.5 py-2 text-sm"
-                        />
-                        <select
-                          value={sessionForm.duration}
-                          onChange={(e) =>
-                            setSessionForm({ ...sessionForm, duration: Number(e.target.value) })
-                          }
-                          className="rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-2.5 py-2 text-sm"
-                        >
-                          {STUDY_DURATIONS.map((d) => (
-                            <option key={d} value={d}>
-                              {d} د
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <input
-                        type="url"
-                        value={sessionForm.zoomUrl}
-                        onChange={(e) =>
-                          setSessionForm({ ...sessionForm, zoomUrl: e.target.value })
-                        }
-                        placeholder="رابط اجتماع Zoom"
-                        className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3.5 py-2 text-sm"
-                      />
-                      <button
-                        type="submit"
-                        className="w-full rounded-xl bg-[#0B3B2E] px-4 py-2.5 text-sm font-bold text-[#F7D774] hover:bg-[#124E3D]"
-                      >
-                        حفظ وجدولة الحصة
-                      </button>
-                    </form>
+                  {/* أسماء الطلاب بالترتيب وراء بعض وتحت كل طالب أدواته */}
+                  <div className="space-y-4">
+                    <h3 className="text-lg font-bold text-[#0B3B2E]">
+                      طلاب المعلم ({orderedTeacherStudents.length})
+                    </h3>
 
-                    <form
-                      onSubmit={handleAddRecord}
-                      className="space-y-3 rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm"
-                    >
-                      <h3 className="text-lg font-bold text-[#0B3B2E]">تسجيل متابعة وتقييم طالب</h3>
-                      <select
-                        value={recordForm.studentId}
-                        onChange={(e) =>
-                          setRecordForm({ ...recordForm, studentId: e.target.value })
-                        }
-                        className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3.5 py-2 text-sm"
-                      >
-                        <option value="">اختر الطالب</option>
-                        {data.students.map((st) => (
-                          <option key={st.id} value={st.id}>
-                            {st.name} ({st.code})
-                          </option>
-                        ))}
-                      </select>
-                      <div className="grid grid-cols-2 gap-2">
-                        <select
-                          value={recordForm.action}
-                          onChange={(e) =>
-                            setRecordForm({ ...recordForm, action: e.target.value })
-                          }
-                          className="rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3 py-2 text-sm"
-                        >
-                          <option value="حضور وتسميع">حضور وتسميع</option>
-                          {OTHER_ACTIONS.map((act) => (
-                            <option key={act} value={act}>
-                              {act}
-                            </option>
-                          ))}
-                        </select>
-                        <select
-                          value={recordForm.rating}
-                          onChange={(e) =>
-                            setRecordForm({ ...recordForm, rating: e.target.value })
-                          }
-                          className="rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3 py-2 text-sm"
-                        >
-                          {RATINGS.map((r) => (
-                            <option key={r} value={r}>
-                              {r}
-                            </option>
-                          ))}
-                        </select>
+                    {orderedTeacherStudents.length === 0 ? (
+                      <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 text-sm text-[#5C7268]">
+                        لا يوجد طلاب مسجلون حالياً.
                       </div>
-                      <textarea
-                        rows={3}
-                        value={recordForm.notes}
-                        onChange={(e) =>
-                          setRecordForm({ ...recordForm, notes: e.target.value })
-                        }
-                        placeholder="ملاحظات الحفظ أو التجويد..."
-                        className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3.5 py-2 text-sm"
-                      />
-                      <button
-                        type="submit"
-                        className="w-full rounded-xl bg-[#0B3B2E] px-4 py-2.5 text-sm font-bold text-[#F7D774] hover:bg-[#124E3D]"
-                      >
-                        إرسال التقييم للطالب
-                      </button>
-                    </form>
-                  </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {orderedTeacherStudents.map((st, index) => {
+                          const draft = getDraftForStudent(st.id);
+                          const isDetailsOpen = openDetailsStudentId === st.id;
+                          const stSessions = data.sessions.filter(
+                            (s) => s.studentId === st.id
+                          );
 
-                  <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm">
-                    <h3 className="text-lg font-bold text-[#0B3B2E]">الحصص المجدولة</h3>
-                    <div className="mt-4 space-y-3">
-                      {data.sessions.map((ses) => (
-                        <div
-                          key={ses.id}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3.5"
-                        >
-                          <div>
-                            <p className="font-bold text-[#0B3B2E]">{ses.title}</p>
-                            <p className="text-xs text-[#4A6358]">
-                              {ses.date} • {ses.time} • {ses.duration} دقيقة • الحالة: {ses.status}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleTeacherStartSessionNow(ses)}
-                            className="rounded-xl bg-[#0B3B2E] px-4 py-2 text-xs font-bold text-[#F7D774] hover:bg-[#124E3D]"
-                          >
-                            بدء الحصة الآن
-                          </button>
-                        </div>
-                      ))}
-                    </div>
+                          return (
+                            <div
+                              key={st.id}
+                              className="rounded-2xl border border-[#D4AF37]/50 bg-[#FFFDF9]/95 p-5 shadow-sm"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFE6CE] pb-3">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#0B3B2E] text-xs font-extrabold text-[#F7D774]">
+                                    {index + 1}
+                                  </span>
+                                  <div>
+                                    <h4 className="text-base font-bold text-[#0B3B2E]">
+                                      {st.name}
+                                    </h4>
+                                    <p className="text-xs text-[#4A6358]">
+                                      الكود: {st.code} • الخطة: {st.plan}
+                                    </p>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* الأزرار تحت الطالب: التفاصيل، بدء الحلقة، الإجراءات الأخرى، إرسال التقرير */}
+                              <div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+                                {/* 1. التفاصيل */}
+                                <div className="rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3">
+                                  <p className="text-xs font-bold text-[#0B3B2E]">التفاصيل</p>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setOpenDetailsStudentId((prev) =>
+                                        prev === st.id ? "" : st.id
+                                      )
+                                    }
+                                    className="mt-2 w-full rounded-lg border border-[#0B3B2E]/30 bg-white px-3 py-2 text-xs font-bold text-[#0B3B2E] hover:bg-[#EFE6CE]"
+                                  >
+                                    {isDetailsOpen ? "إخفاء التفاصيل" : "التفاصيل"}
+                                  </button>
+                                </div>
+
+                                {/* 2. بدء الحلقة */}
+                                <div className="rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3">
+                                  <p className="text-xs font-bold text-[#0B3B2E]">بدء الحلقة</p>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTeacherStartStudentEpisode(st)}
+                                    className="mt-2 w-full rounded-lg bg-[#0B3B2E] px-3 py-2 text-xs font-bold text-[#F7D774] hover:bg-[#124E3D]"
+                                  >
+                                    بدء الحلقة
+                                  </button>
+                                </div>
+
+                                {/* 3. الإجراءات الأخرى */}
+                                <div className="rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3">
+                                  <p className="text-xs font-bold text-[#0B3B2E]">
+                                    الإجراءات الأخرى
+                                  </p>
+                                  <div className="mt-2 flex items-center gap-1.5">
+                                    <select
+                                      value={draft.otherAction}
+                                      onChange={(e) =>
+                                        updateDraftForStudent(st.id, {
+                                          otherAction: e.target.value,
+                                        })
+                                      }
+                                      className="w-full rounded-lg border border-[#CBB98A] bg-white px-2 py-2 text-xs font-semibold text-[#0B3B2E]"
+                                    >
+                                      {OTHER_ACTIONS.map((act) => (
+                                        <option key={act} value={act}>
+                                          {act}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApplyOtherAction(st)}
+                                      className="shrink-0 rounded-lg border border-[#0B3B2E]/40 bg-white px-2.5 py-2 text-xs font-bold text-[#0B3B2E] hover:bg-[#EFE6CE]"
+                                    >
+                                      تطبيق
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* 4. إرسال التقرير إلى الطالب */}
+                                <div className="rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] p-3">
+                                  <p className="text-xs font-bold text-[#0B3B2E]">
+                                    إرسال التقرير إلى الطالب
+                                  </p>
+                                  <div className="mt-2 flex items-center gap-1.5">
+                                    <select
+                                      value={draft.rating}
+                                      onChange={(e) =>
+                                        updateDraftForStudent(st.id, {
+                                          rating: e.target.value,
+                                        })
+                                      }
+                                      className="rounded-lg border border-[#CBB98A] bg-white px-2 py-2 text-xs font-semibold text-[#0B3B2E]"
+                                    >
+                                      {RATINGS.map((r) => (
+                                        <option key={r} value={r}>
+                                          {r}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSendReportToStudent(st)}
+                                      className="w-full rounded-lg bg-[#0B3B2E] px-2.5 py-2 text-xs font-bold text-[#F7D774] hover:bg-[#124E3D]"
+                                    >
+                                      إرسال التقرير
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* حقل ملاحظات التقرير */}
+                              <div className="mt-3">
+                                <input
+                                  type="text"
+                                  value={draft.notes}
+                                  onChange={(e) =>
+                                    updateDraftForStudent(st.id, { notes: e.target.value })
+                                  }
+                                  placeholder="ملاحظات التقييم أو التسميع (اختياري)..."
+                                  className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3.5 py-2 text-xs"
+                                />
+                              </div>
+
+                              {/* تفاصيل الحلقة الخاصة بالطالب عند الضغط على "التفاصيل" */}
+                              {isDetailsOpen && (
+                                <div className="mt-4 rounded-xl border border-[#D4AF37] bg-white p-4 text-xs">
+                                  <h5 className="font-bold text-[#0B3B2E]">
+                                    التفاصيل الخاصة بالحلقة ({st.name})
+                                  </h5>
+                                  <p className="mt-1 text-[#4A6358]">
+                                    الإيميل: {st.email || "—"} • رابط زووم:{" "}
+                                    {resolveZoomUrlForStudent(st, loggedTeacher?.id)}
+                                  </p>
+
+                                  <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                                    <input
+                                      type="date"
+                                      value={draft.scheduleDate}
+                                      onChange={(e) =>
+                                        updateDraftForStudent(st.id, {
+                                          scheduleDate: e.target.value,
+                                        })
+                                      }
+                                      className="rounded-lg border border-[#CBB98A] bg-[#FAF6EE] px-2.5 py-1.5"
+                                    />
+                                    <input
+                                      type="time"
+                                      value={draft.scheduleTime}
+                                      onChange={(e) =>
+                                        updateDraftForStudent(st.id, {
+                                          scheduleTime: e.target.value,
+                                        })
+                                      }
+                                      className="rounded-lg border border-[#CBB98A] bg-[#FAF6EE] px-2.5 py-1.5"
+                                    />
+                                    <select
+                                      value={draft.scheduleDuration}
+                                      onChange={(e) =>
+                                        updateDraftForStudent(st.id, {
+                                          scheduleDuration: Number(e.target.value),
+                                        })
+                                      }
+                                      className="rounded-lg border border-[#CBB98A] bg-[#FAF6EE] px-2.5 py-1.5"
+                                    >
+                                      {STUDY_DURATIONS.map((d) => (
+                                        <option key={d} value={d}>
+                                          {d} دقيقة
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateStudentSchedule(st)}
+                                    className="mt-2.5 rounded-lg bg-[#0B3B2E] px-3.5 py-1.5 text-xs font-bold text-[#F7D774]"
+                                  >
+                                    حفظ موعد الحلقة
+                                  </button>
+
+                                  <div className="mt-3 space-y-1.5 border-t border-[#EFE6CE] pt-2.5">
+                                    <p className="font-bold text-[#0B3B2E]">حلقات الطالب:</p>
+                                    {stSessions.length === 0 ? (
+                                      <p className="text-[#5C7268]">لا توجد حلقات مسجلة.</p>
+                                    ) : (
+                                      stSessions.map((ses) => (
+                                        <div
+                                          key={ses.id}
+                                          className="rounded-lg bg-[#FAF6EE] p-2 text-[#4A6358]"
+                                        >
+                                          {ses.title} — {ses.date} الساعة {ses.time} ({ses.duration}{" "}
+                                          دقيقة) — الحالة: {ses.status}
+                                        </div>
+                                      ))
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
             </section>
           )}
 
-          {/* لوحة الإدارة */}
+          {/* قسم الإدارة: المعلمون وساعاتهم وعند الضغط على المعلم يظهر كل شيء يخصه، وعند الضغط على الطالب يظهر كل شيء يخصه */}
           {role === "admin" && (
             <section className="space-y-6">
               {!adminUnlocked ? (
                 <div className="mx-auto max-w-md rounded-2xl border border-[#D4AF37]/50 bg-[#FFFDF9]/95 p-6 shadow-sm">
                   <h2 className="text-xl font-bold text-[#0B3B2E]">دخول الإدارة</h2>
-                  <p className="mt-1 text-sm text-[#4A6358]">
-                    أدخل كلمة مرور الإدارة لعرض تفاصيل المعلمين والطلاب وإدارة الحسابات.
-                  </p>
                   <form onSubmit={handleAdminLogin} className="mt-4 space-y-4">
                     <input
                       type="password"
@@ -1431,7 +1674,7 @@ export default function App() {
                       type="submit"
                       className="w-full rounded-xl bg-[#0B3B2E] px-4 py-2.5 text-sm font-bold text-[#F7D774] hover:bg-[#124E3D]"
                     >
-                      فتح لوحة الإدارة
+                      فتح الإدارة
                     </button>
                   </form>
                 </div>
@@ -1443,8 +1686,7 @@ export default function App() {
                         لوحة إدارة {CENTER_NAME}
                       </h2>
                       <p className="text-sm text-[#4A6358]">
-                        المعلمون: {data.teachers.length} • الطلاب: {data.students.length} • الحصص:{" "}
-                        {data.sessions.length}
+                        المعلمون: {data.teachers.length} • الطلاب: {data.students.length}
                       </p>
                     </div>
                     <button
@@ -1456,169 +1698,134 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* تفاصيل كل معلم */}
+                  {/* المعلمون وعدد الساعات التي اشتغلوها + الضغط على اسم المعلم يظهر كل ما يخصه */}
                   <div className="rounded-2xl border border-[#D4AF37]/50 bg-[#FFFDF9]/95 p-5 shadow-sm">
-                    <div className="border-b border-[#EFE6CE] pb-3">
-                      <h3 className="text-lg font-bold text-[#0B3B2E]">
-                        تفاصيل المعلمين (ساعات الشهر الحالي • عدد الحصص • الطلاب • التقارير)
-                      </h3>
-                    </div>
+                    <h3 className="text-lg font-bold text-[#0B3B2E]">
+                      المعلمون وساعات العمل (اضغط على اسم المعلم لعرض كل شيء يخصه)
+                    </h3>
 
-                    <div className="mt-4 grid gap-4 md:grid-cols-2">
+                    <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                       {detailedTeachers.length === 0 ? (
                         <p className="text-sm text-[#5C7268]">لا يوجد معلمون مسجلون حالياً.</p>
                       ) : (
                         detailedTeachers.map((tch) => (
                           <div
                             key={tch.id}
-                            className="rounded-2xl border border-[#E2D7BC] bg-[#FAF6EE] p-4"
+                            className="flex items-center justify-between gap-2 rounded-xl border border-[#E2D7BC] bg-[#FAF6EE] p-3.5"
                           >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div>
-                                <h4 className="text-base font-bold text-[#0B3B2E]">
-                                  أستاذ {tch.name}{" "}
-                                  <span className="rounded bg-[#0B3B2E] px-2 py-0.5 text-xs text-[#F7D774]">
-                                    {tch.code}
-                                  </span>
-                                </h4>
-                                <p className="mt-1 text-xs font-bold text-[#8F6A0E]">
-                                  ساعات الشهر: {formatDurationText(tch.monthMinutes)} • عدد الحصص:{" "}
-                                  {tch.totalSessionsCount} ({tch.monthSessionsCount} هذا الشهر)
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelectedTeacherId((prev) =>
-                                    prev === tch.id ? "" : tch.id
-                                  )
-                                }
-                                className="rounded-lg border border-[#0B3B2E]/30 bg-white px-3 py-1 text-xs font-bold text-[#0B3B2E] hover:bg-[#EFE6CE]"
-                              >
-                                {selectedTeacherId === tch.id ? "إخفاء التفاصيل" : "عرض التقارير"}
-                              </button>
-                            </div>
-
-                            <div className="mt-3 border-t border-[#E6DEC8] pt-2.5 text-xs">
-                              <p className="font-bold text-[#0B3B2E]">
-                                الطلاب الذين معه ({tch.assignedStudents.length}):
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedStudentId("");
+                                setInspectedTeacherId((prev) =>
+                                  prev === tch.id ? "" : tch.id
+                                );
+                              }}
+                              className="text-right"
+                            >
+                              <p className="font-bold text-[#0B3B2E] underline decoration-[#D4AF37]">
+                                {tch.name}
                               </p>
-                              {tch.assignedStudents.length === 0 ? (
-                                <p className="mt-1 text-[#5C7268]">لا يوجد طلاب مرتبطون به حالياً.</p>
-                              ) : (
-                                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                                  {tch.assignedStudents.map((st) => (
-                                    <span
-                                      key={st.id}
-                                      className="rounded-lg border border-[#D4AF37]/40 bg-white px-2.5 py-1 font-semibold text-[#102E22]"
-                                    >
-                                      {st.name} ({st.code})
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="mt-3 border-t border-[#E6DEC8] pt-2.5 text-xs">
-                              <p className="font-bold text-[#0B3B2E]">
-                                تقارير المعلم ({tch.teacherRecords.length} تقرير):
+                              <p className="mt-1 text-xs font-extrabold text-[#8F6A0E]">
+                                الساعات: {formatDurationText(tch.totalMinutes)}
                               </p>
-                              {tch.teacherRecords.length === 0 ? (
-                                <p className="mt-1 text-[#5C7268]">لا توجد تقارير مسجلة بعد.</p>
-                              ) : (
-                                <div className="mt-1.5 space-y-1.5">
-                                  {tch.teacherRecords.slice(0, 3).map((rec) => {
-                                    const stObj = data.students.find(
-                                      (s) => s.id === rec.studentId
-                                    );
-                                    return (
-                                      <div
-                                        key={rec.id}
-                                        className="rounded-lg bg-white p-2 text-[#4A6358]"
-                                      >
-                                        <span className="font-bold text-[#0B3B2E]">
-                                          {stObj?.name || "طالب"}
-                                        </span>{" "}
-                                        • {rec.action} • التقدير: {rec.rating} ({rec.date})
-                                        {rec.notes ? ` — ${rec.notes}` : ""}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTeacher(tch.id, tch.name)}
+                              className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-100"
+                            >
+                              حذف
+                            </button>
                           </div>
                         ))
                       )}
                     </div>
 
-                    {activeTeacherDetail && (
+                    {inspectedTeacher && (
                       <div className="mt-4 rounded-2xl border-2 border-[#D4AF37] bg-white p-4 text-xs">
                         <div className="flex items-center justify-between border-b border-[#EFE6CE] pb-2">
-                          <h4 className="font-bold text-[#0B3B2E]">
-                            التقرير الكامل للمعلم: {activeTeacherDetail.name}
+                          <h4 className="text-sm font-bold text-[#0B3B2E]">
+                            كل تفاصيل المعلم: {inspectedTeacher.name} ({inspectedTeacher.code})
                           </h4>
                           <button
                             type="button"
-                            onClick={() => setSelectedTeacherId("")}
+                            onClick={() => setInspectedTeacherId("")}
                             className="font-bold text-[#8F6A0E]"
                           >
                             إغلاق
                           </button>
                         </div>
+
+                        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                          <div className="rounded-xl bg-[#FAF6EE] p-3">
+                            <p className="text-[#4A6358]">إجمالي الساعات</p>
+                            <p className="mt-1 font-extrabold text-[#8F6A0E]">
+                              {formatDurationText(inspectedTeacher.totalMinutes)}
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-[#FAF6EE] p-3">
+                            <p className="text-[#4A6358]">ساعات هذا الشهر</p>
+                            <p className="mt-1 font-extrabold text-[#0B3B2E]">
+                              {formatDurationText(inspectedTeacher.monthMinutes)}
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-[#FAF6EE] p-3">
+                            <p className="text-[#4A6358]">رابط زووم</p>
+                            <p className="mt-1 truncate font-semibold text-[#0B3B2E]">
+                              {inspectedTeacher.zoomUrl || DEFAULT_ZOOM_URL}
+                            </p>
+                          </div>
+                        </div>
+
                         <div className="mt-3 grid gap-4 md:grid-cols-2">
                           <div>
                             <p className="font-bold text-[#0B3B2E]">
-                              الحصص ({activeTeacherDetail.teacherSessions.length}):
+                              الطلاب التابعون للمعلم ({inspectedTeacher.assignedStudents.length}):
                             </p>
-                            <div className="mt-2 space-y-1.5">
-                              {activeTeacherDetail.teacherSessions.length === 0 ? (
-                                <p className="text-[#5C7268]">لا توجد حصص.</p>
+                            <div className="mt-1.5 space-y-1.5">
+                              {inspectedTeacher.assignedStudents.length === 0 ? (
+                                <p className="text-[#5C7268]">لا يوجد طلاب حالياً.</p>
                               ) : (
-                                activeTeacherDetail.teacherSessions.map((ses) => (
-                                  <div
-                                    key={ses.id}
-                                    className="rounded-lg bg-[#FAF6EE] p-2.5"
-                                  >
-                                    <p className="font-bold text-[#0B3B2E]">{ses.title}</p>
-                                    <p className="text-[#4A6358]">
-                                      {ses.date} • {ses.time} • {ses.duration} دقيقة •{" "}
-                                      {ses.status}
-                                    </p>
+                                inspectedTeacher.assignedStudents.map((st) => (
+                                  <div key={st.id} className="rounded-lg bg-[#FAF6EE] p-2">
+                                    {st.name} ({st.code}) — {st.plan}
                                   </div>
                                 ))
                               )}
                             </div>
                           </div>
+
                           <div>
                             <p className="font-bold text-[#0B3B2E]">
-                              التقارير ({activeTeacherDetail.teacherRecords.length}):
+                              كل ما يفعله المعلم (الحصص والتقارير والإجراءات):
                             </p>
-                            <div className="mt-2 space-y-1.5">
-                              {activeTeacherDetail.teacherRecords.length === 0 ? (
-                                <p className="text-[#5C7268]">لا توجد تقارير.</p>
+                            <div className="mt-1.5 space-y-1.5">
+                              {inspectedTeacher.teacherRecords.length === 0 &&
+                              inspectedTeacher.teacherSessions.length === 0 ? (
+                                <p className="text-[#5C7268]">لا توجد أنشطة مسجلة بعد.</p>
                               ) : (
-                                activeTeacherDetail.teacherRecords.map((rec) => {
-                                  const stObj = data.students.find(
-                                    (s) => s.id === rec.studentId
-                                  );
-                                  return (
-                                    <div
-                                      key={rec.id}
-                                      className="rounded-lg bg-[#FAF6EE] p-2.5"
-                                    >
-                                      <p className="font-bold text-[#0B3B2E]">
-                                        الطالب: {stObj?.name || "غير محدد"} — {rec.action}
-                                      </p>
-                                      <p className="text-[#4A6358]">
-                                        التقدير: {rec.rating} • التاريخ: {rec.date}
-                                      </p>
-                                      {rec.notes && (
-                                        <p className="mt-1 text-[#102E22]">ملاحظات: {rec.notes}</p>
-                                      )}
+                                <>
+                                  {inspectedTeacher.teacherSessions.map((ses) => (
+                                    <div key={ses.id} className="rounded-lg bg-[#FAF6EE] p-2">
+                                      حلقة: {ses.title} ({ses.date} {ses.time}) — الحالة:{" "}
+                                      {ses.status}
                                     </div>
-                                  );
-                                })
+                                  ))}
+                                  {inspectedTeacher.teacherRecords.map((rec) => {
+                                    const stObj = data.students.find(
+                                      (s) => s.id === rec.studentId
+                                    );
+                                    return (
+                                      <div key={rec.id} className="rounded-lg bg-[#FAF6EE] p-2">
+                                        {rec.action} للطالب {stObj?.name || ""} — التقييم:{" "}
+                                        {rec.rating} ({rec.date})
+                                        {rec.notes ? ` — ${rec.notes}` : ""}
+                                      </div>
+                                    );
+                                  })}
+                                </>
                               )}
                             </div>
                           </div>
@@ -1627,127 +1834,125 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* تفاصيل كل طالب */}
+                  {/* الطلاب: الضغط على اسم الطالب يظهر كل شيء يخصه */}
                   <div className="rounded-2xl border border-[#D4AF37]/50 bg-[#FFFDF9]/95 p-5 shadow-sm">
-                    <div className="border-b border-[#EFE6CE] pb-3">
-                      <h3 className="text-lg font-bold text-[#0B3B2E]">
-                        تفاصيل الطلاب (حضور اليوم • حضور الشهر الحالي • المعلم المسؤول • الإيميل)
-                      </h3>
+                    <h3 className="text-lg font-bold text-[#0B3B2E]">
+                      الطلاب (اضغط على اسم الطالب لعرض كل شيء يخصه)
+                    </h3>
+
+                    <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {detailedStudents.length === 0 ? (
+                        <p className="text-sm text-[#5C7268]">لا يوجد طلاب مسجلون حالياً.</p>
+                      ) : (
+                        detailedStudents.map((st) => (
+                          <div
+                            key={st.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-[#E2D7BC] bg-[#FAF6EE] p-3.5"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedTeacherId("");
+                                setInspectedStudentId((prev) =>
+                                  prev === st.id ? "" : st.id
+                                );
+                              }}
+                              className="text-right"
+                            >
+                              <p className="font-bold text-[#0B3B2E] underline decoration-[#D4AF37]">
+                                {st.name}
+                              </p>
+                              <p className="mt-1 text-xs text-[#4A6358]">
+                                الكود: {st.code} • المعلم: {st.teacherLabel}
+                              </p>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteStudent(st.id, st.name)}
+                              className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-100"
+                            >
+                              حذف
+                            </button>
+                          </div>
+                        ))
+                      )}
                     </div>
 
-                    <div className="mt-4 overflow-x-auto">
-                      <table className="w-full border-collapse text-right text-sm">
-                        <thead>
-                          <tr className="border-b border-[#D4AF37]/40 bg-[#FAF6EE] text-[#0B3B2E]">
-                            <th className="p-3 font-bold">الطالب</th>
-                            <th className="p-3 font-bold">الكود</th>
-                            <th className="p-3 font-bold">إيميل الطالب</th>
-                            <th className="p-3 font-bold">بياخد مع مين</th>
-                            <th className="p-3 font-bold">حضور النهاردة</th>
-                            <th className="p-3 font-bold">حضور الشهر</th>
-                            <th className="p-3 font-bold">تفاصيل</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {detailedStudents.length === 0 ? (
-                            <tr>
-                              <td colSpan={7} className="p-4 text-center text-[#5C7268]">
-                                لا يوجد طلاب مسجلون حالياً.
-                              </td>
-                            </tr>
-                          ) : (
-                            detailedStudents.map((st) => (
-                              <tr
-                                key={st.id}
-                                className="border-b border-[#EFE6CE] hover:bg-[#FAF6EE]/60"
-                              >
-                                <td className="p-3 font-bold text-[#0B3B2E]">{st.name}</td>
-                                <td className="p-3 font-mono text-xs">{st.code}</td>
-                                <td className="p-3 text-xs text-[#4A6358]">
-                                  {st.email || "—"}
-                                </td>
-                                <td className="p-3 font-semibold text-[#102E22]">
-                                  {st.teacherLabel}
-                                </td>
-                                <td className="p-3 font-extrabold text-[#0B3B2E]">
-                                  {st.todayAttendanceCount} مرة
-                                </td>
-                                <td className="p-3 font-extrabold text-[#8F6A0E]">
-                                  {st.monthAttendanceCount} مرة
-                                </td>
-                                <td className="p-3">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setSelectedStudentId((prev) =>
-                                        prev === st.id ? "" : st.id
-                                      )
-                                    }
-                                    className="rounded-lg border border-[#0B3B2E]/30 bg-white px-2.5 py-1 text-xs font-bold text-[#0B3B2E] hover:bg-[#EFE6CE]"
-                                  >
-                                    {selectedStudentId === st.id ? "إخفاء" : "سجل الطالب"}
-                                  </button>
-                                </td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {activeStudentDetail && (
+                    {inspectedStudent && (
                       <div className="mt-4 rounded-2xl border-2 border-[#D4AF37] bg-white p-4 text-xs">
                         <div className="flex items-center justify-between border-b border-[#EFE6CE] pb-2">
-                          <h4 className="font-bold text-[#0B3B2E]">
-                            تفاصيل الطالب: {activeStudentDetail.name} ({activeStudentDetail.code})
+                          <h4 className="text-sm font-bold text-[#0B3B2E]">
+                            كل تفاصيل الطالب: {inspectedStudent.name} ({inspectedStudent.code})
                           </h4>
                           <button
                             type="button"
-                            onClick={() => setSelectedStudentId("")}
+                            onClick={() => setInspectedStudentId("")}
                             className="font-bold text-[#8F6A0E]"
                           >
                             إغلاق
                           </button>
                         </div>
+
                         <div className="mt-3 grid gap-3 sm:grid-cols-4">
                           <div className="rounded-xl bg-[#FAF6EE] p-3">
                             <p className="text-[#4A6358]">إيميل الطالب</p>
                             <p className="mt-1 font-bold text-[#0B3B2E]">
-                              {activeStudentDetail.email || "غير مسجل"}
+                              {inspectedStudent.email || "—"}
                             </p>
                           </div>
                           <div className="rounded-xl bg-[#FAF6EE] p-3">
-                            <p className="text-[#4A6358]">بياخد مع مين</p>
+                            <p className="text-[#4A6358]">المعلم</p>
                             <p className="mt-1 font-bold text-[#0B3B2E]">
-                              {activeStudentDetail.teacherLabel}
+                              {inspectedStudent.teacherLabel}
                             </p>
                           </div>
                           <div className="rounded-xl bg-[#FAF6EE] p-3">
                             <p className="text-[#4A6358]">حضور النهاردة</p>
                             <p className="mt-1 font-extrabold text-[#0B3B2E]">
-                              {activeStudentDetail.todayAttendanceCount} مرة
+                              {inspectedStudent.todayAttendanceCount} مرة
                             </p>
                           </div>
                           <div className="rounded-xl bg-[#FAF6EE] p-3">
                             <p className="text-[#4A6358]">حضور الشهر</p>
                             <p className="mt-1 font-extrabold text-[#8F6A0E]">
-                              {activeStudentDetail.monthAttendanceCount} مرة
+                              {inspectedStudent.monthAttendanceCount} مرة
                             </p>
                           </div>
                         </div>
-                        <div className="mt-3 space-y-1.5">
-                          <p className="font-bold text-[#0B3B2E]">سجلات المتابعة والتسميع:</p>
-                          {activeStudentDetail.studentAllRecords.length === 0 ? (
-                            <p className="text-[#5C7268]">لا توجد سجلات متابعة للطالب.</p>
-                          ) : (
-                            activeStudentDetail.studentAllRecords.map((r) => (
-                              <div key={r.id} className="rounded-lg bg-[#FAF6EE] p-2.5">
-                                <span className="font-bold text-[#0B3B2E]">{r.action}</span> •{" "}
-                                التقدير: {r.rating} • التاريخ: {r.date}
-                                {r.notes ? ` — ${r.notes}` : ""}
-                              </div>
-                            ))
-                          )}
+
+                        <div className="mt-3 grid gap-4 md:grid-cols-2">
+                          <div>
+                            <p className="font-bold text-[#0B3B2E]">مواعيد الطالب:</p>
+                            <div className="mt-1.5 space-y-1.5">
+                              {inspectedStudent.studentSessions.length === 0 ? (
+                                <p className="text-[#5C7268]">لا توجد مواعيد.</p>
+                              ) : (
+                                inspectedStudent.studentSessions.map((ses) => (
+                                  <div key={ses.id} className="rounded-lg bg-[#FAF6EE] p-2">
+                                    {ses.title} — {ses.date} الساعة {ses.time} ({ses.duration}{" "}
+                                    دقيقة) — {ses.status}
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </div>
+
+                          <div>
+                            <p className="font-bold text-[#0B3B2E]">تقارير وتقييمات الطالب:</p>
+                            <div className="mt-1.5 space-y-1.5">
+                              {inspectedStudent.studentAllRecords.length === 0 ? (
+                                <p className="text-[#5C7268]">لا توجد تقارير.</p>
+                              ) : (
+                                inspectedStudent.studentAllRecords.map((rec) => (
+                                  <div key={rec.id} className="rounded-lg bg-[#FAF6EE] p-2">
+                                    {rec.action} — التقييم: {rec.rating} ({rec.date})
+                                    {rec.notes ? ` — ${rec.notes}` : ""}
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </div>
                         </div>
                       </div>
                     )}
@@ -1826,7 +2031,7 @@ export default function App() {
                           }
                           className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3.5 py-2 text-sm"
                         >
-                          <option value="">اختر المعلم المسؤول (اختياري)</option>
+                          <option value="">اختر المعلم المسؤول</option>
                           {data.teachers.map((t) => (
                             <option key={t.id} value={t.id}>
                               {t.name} ({t.code})
@@ -1843,6 +2048,46 @@ export default function App() {
                         placeholder="خطة الحفظ أو المراجعة"
                         className="w-full rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-3.5 py-2 text-sm"
                       />
+                      <div className="grid grid-cols-3 gap-2">
+                        <input
+                          type="date"
+                          value={studentForm.scheduleDate}
+                          onChange={(e) =>
+                            setStudentForm({
+                              ...studentForm,
+                              scheduleDate: e.target.value,
+                            })
+                          }
+                          className="rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-2.5 py-2 text-xs"
+                        />
+                        <input
+                          type="time"
+                          value={studentForm.scheduleTime}
+                          onChange={(e) =>
+                            setStudentForm({
+                              ...studentForm,
+                              scheduleTime: e.target.value,
+                            })
+                          }
+                          className="rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-2.5 py-2 text-xs"
+                        />
+                        <select
+                          value={studentForm.scheduleDuration}
+                          onChange={(e) =>
+                            setStudentForm({
+                              ...studentForm,
+                              scheduleDuration: Number(e.target.value),
+                            })
+                          }
+                          className="rounded-xl border border-[#CBB98A] bg-[#FAF6EE] px-2.5 py-2 text-xs"
+                        >
+                          {STUDY_DURATIONS.map((d) => (
+                            <option key={d} value={d}>
+                              {d} د
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <button
                         type="submit"
                         className="w-full rounded-xl bg-[#0B3B2E] px-4 py-2.5 text-sm font-bold text-[#F7D774] hover:bg-[#124E3D]"
@@ -1850,66 +2095,6 @@ export default function App() {
                         إضافة الطالب وتوليد كود
                       </button>
                     </form>
-                  </div>
-
-                  {/* قوائم المعلمين والطلاب مع زر الحذف */}
-                  <div className="grid gap-6 md:grid-cols-2">
-                    <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm">
-                      <h3 className="text-lg font-bold text-[#0B3B2E]">قائمة المعلمين وأكوادهم</h3>
-                      <div className="mt-3 space-y-2">
-                        {data.teachers.map((t) => (
-                          <div
-                            key={t.id}
-                            className="flex items-center justify-between gap-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] px-3.5 py-2.5 text-sm"
-                          >
-                            <span className="font-semibold text-[#0B3B2E]">{t.name}</span>
-                            <div className="flex items-center gap-2">
-                              <span className="rounded bg-[#0B3B2E] px-2.5 py-1 text-xs font-bold text-[#F7D774]">
-                                {t.code}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteTeacher(t.id, t.name)}
-                                className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 transition hover:bg-red-100"
-                              >
-                                حذف
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="rounded-2xl border border-[#D4AF37]/40 bg-[#FFFDF9]/95 p-5 shadow-sm">
-                      <h3 className="text-lg font-bold text-[#0B3B2E]">قائمة الطلاب وأكوادهم</h3>
-                      <div className="mt-3 space-y-2">
-                        {data.students.map((s) => (
-                          <div
-                            key={s.id}
-                            className="flex items-center justify-between gap-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] px-3.5 py-2.5 text-sm"
-                          >
-                            <div>
-                              <p className="font-semibold text-[#0B3B2E]">{s.name}</p>
-                              {s.email && (
-                                <p className="text-xs text-[#4A6358]">{s.email}</p>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className="rounded bg-[#0B3B2E] px-2.5 py-1 text-xs font-bold text-[#F7D774]">
-                                {s.code}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteStudent(s.id, s.name)}
-                                className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 transition hover:bg-red-100"
-                              >
-                                حذف
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
                   </div>
                 </div>
               )}
