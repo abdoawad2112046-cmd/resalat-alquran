@@ -29,6 +29,8 @@ import {
   ChevronUp,
   Sparkles,
   ArrowLeft,
+  Save,
+  X,
 } from "lucide-react";
 
 const SUPABASE_URL = "https://lemwhzaewqrlzlhnamxc.supabase.co";
@@ -219,7 +221,7 @@ export default function App() {
 
   const [authError, setAuthError] = useState("");
 
-  // Admin form states
+  // Admin form states - Teacher
   const [teacherName, setTeacherName] = useState("");
   const [teacherPhone, setTeacherPhone] = useState("");
   const [teacherSpecialty, setTeacherSpecialty] = useState("تحفيظ وتجويد");
@@ -227,13 +229,25 @@ export default function App() {
   const [editingTeacherId, setEditingTeacherId] = useState(null);
   const [expandedTeacherId, setExpandedTeacherId] = useState(null);
 
+  // Admin form states - Student
   const [studentName, setStudentName] = useState("");
   const [studentAge, setStudentAge] = useState("");
   const [studentTeacherId, setStudentTeacherId] = useState("");
   const [studentZoom, setStudentZoom] = useState("");
   const [studentZoomCustom, setStudentZoomCustom] = useState(false);
+  const [editingStudentCode, setEditingStudentCode] = useState("");
+  const [editingParentCode, setEditingParentCode] = useState("");
   const [editingStudentId, setEditingStudentId] = useState(null);
   const [expandedStudentId, setExpandedStudentId] = useState(null);
+
+  // Admin inline record editing state (for hours/minutes, attendance, topic, homework, notes)
+  const [editingRecordId, setEditingRecordId] = useState(null);
+  const [recEditDurationMins, setRecEditDurationMins] = useState(0);
+  const [recEditAttendance, setRecEditAttendance] = useState("present");
+  const [recEditTopic, setRecEditTopic] = useState("");
+  const [recEditHomework, setRecEditHomework] = useState("");
+  const [recEditNotes, setRecEditNotes] = useState("");
+  const [adminRecordFilter, setAdminRecordFilter] = useState("");
 
   // Admin schedule management states (Admin controls teacher schedules)
   const [adminScheduleTeacherId, setAdminScheduleTeacherId] = useState("");
@@ -548,6 +562,7 @@ export default function App() {
 
   const handleEditTeacher = (tch) => {
     setEditingTeacherId(tch.id);
+    setExpandedTeacherId(tch.id);
     setTeacherName(tch.name || "");
     setTeacherPhone(tch.phone || "");
     setTeacherSpecialty(tch.specialty || "تحفيظ وتجويد");
@@ -575,6 +590,8 @@ export default function App() {
     setStudentTeacherId("");
     setStudentZoom("");
     setStudentZoomCustom(false);
+    setEditingStudentCode("");
+    setEditingParentCode("");
     setEditingStudentId(null);
   };
 
@@ -598,6 +615,9 @@ export default function App() {
                 ...s,
                 name: studentName.trim(),
                 age: studentAge.trim(),
+                code: editingStudentCode.trim().toUpperCase() || s.code,
+                parentCode:
+                  editingParentCode.trim().toUpperCase() || s.parentCode,
                 teacherId: studentTeacherId,
                 zoomUrl: resolvedZoom,
                 hasCustomZoom:
@@ -606,8 +626,13 @@ export default function App() {
               }
             : s
         ),
+        records: prev.records.map((r) =>
+          r.studentId === editingStudentId
+            ? { ...r, studentName: studentName.trim() }
+            : r
+        ),
       }));
-      showToast("تم تحديث بيانات الطالب ورابط الزوم الخاص به بنجاح", "success");
+      showToast("تم تحديث كافة بيانات الطالب وسجلاته بنجاح", "success");
       resetStudentForm();
       return;
     }
@@ -639,8 +664,11 @@ export default function App() {
 
   const handleEditStudent = (std) => {
     setEditingStudentId(std.id);
+    setExpandedStudentId(std.id);
     setStudentName(std.name || "");
     setStudentAge(std.age || "");
+    setEditingStudentCode(std.code || "");
+    setEditingParentCode(std.parentCode || "");
     setStudentTeacherId(std.teacherId || "");
     setStudentZoom(getStudentZoomLink(std));
     setStudentZoomCustom(Boolean(std.hasCustomZoom));
@@ -657,6 +685,51 @@ export default function App() {
     if (expandedStudentId === id) setExpandedStudentId(null);
     if (editingStudentId === id) resetStudentForm();
     showToast("تم حذف الطالب وسجلاته", "info");
+  };
+
+  // Record editing & deletion (allows Admin to edit/remove hours, attendance, topic, homework, notes)
+  const startEditingRecord = (rec) => {
+    setEditingRecordId(rec.id);
+    setRecEditDurationMins(Number(rec.durationMins) || 0);
+    setRecEditAttendance(rec.attendance || "present");
+    setRecEditTopic(rec.topic || "");
+    setRecEditHomework(rec.homework || "");
+    setRecEditNotes(rec.notes || "");
+  };
+
+  const cancelEditingRecord = () => {
+    setEditingRecordId(null);
+  };
+
+  const handleSaveRecordEdit = (e, recordId) => {
+    e.preventDefault();
+    const cleanMins = Math.max(0, Number(recEditDurationMins) || 0);
+    setState((prev) => ({
+      ...prev,
+      records: prev.records.map((r) =>
+        r.id === recordId
+          ? {
+              ...r,
+              durationMins: recEditAttendance === "absent" ? 0 : cleanMins,
+              attendance: recEditAttendance,
+              topic: recEditTopic.trim() || "حصة متابعة",
+              homework: recEditHomework.trim(),
+              notes: recEditNotes.trim(),
+            }
+          : r
+      ),
+    }));
+    setEditingRecordId(null);
+    showToast("تم تعديل السجل وتحديث عدد الساعات بنجاح", "success");
+  };
+
+  const handleDeleteRecord = (recordId) => {
+    setState((prev) => ({
+      ...prev,
+      records: prev.records.filter((r) => r.id !== recordId),
+    }));
+    if (editingRecordId === recordId) setEditingRecordId(null);
+    showToast("تم حذف سجل الحصة وتحديث عدد الساعات", "info");
   };
 
   // Teacher / Student / Parent code logins
@@ -992,6 +1065,17 @@ export default function App() {
       (item) => item.teacherId === adminScheduleFilterTeacherId
     );
   }, [state.schedules, adminScheduleFilterTeacherId]);
+
+  const adminFilteredRecords = useMemo(() => {
+    const q = adminRecordFilter.trim().toLowerCase();
+    if (!q) return state.records;
+    return state.records.filter(
+      (r) =>
+        (r.teacherName || "").toLowerCase().includes(q) ||
+        (r.studentName || "").toLowerCase().includes(q) ||
+        (r.topic || "").toLowerCase().includes(q)
+    );
+  }, [state.records, adminRecordFilter]);
 
   const loggedInTeacher = useMemo(
     () => state.teachers.find((t) => t.id === loggedInTeacherId) || null,
@@ -2062,6 +2146,67 @@ export default function App() {
                       </div>
                     </div>
 
+                    {/* When editing a teacher, allow editing/removing their logged hours/records directly */}
+                    {editingTeacherId && (
+                      <div className="rounded-2xl bg-[#fbf9f5] border border-amber-400/50 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-extrabold text-[#12463a]">
+                            ساعات وحصص المعلم المسجلة (لتعديل أو حذف الساعات)
+                          </span>
+                          <span className="text-xs font-bold text-amber-950">
+                            {formatDuration(getTeacherMinutesTotal(editingTeacherId))}
+                          </span>
+                        </div>
+
+                        {state.records.filter((r) => r.teacherId === editingTeacherId)
+                          .length === 0 ? (
+                          <p className="text-[11px] text-stone-500">
+                            لا توجد حصص مسجلة لهذا المعلم حالياً (0 ساعة).
+                          </p>
+                        ) : (
+                          <div className="space-y-2 max-h-48 overflow-y-auto">
+                            {state.records
+                              .filter((r) => r.teacherId === editingTeacherId)
+                              .map((rec) => (
+                                <div
+                                  key={rec.id}
+                                  className="rounded-xl bg-white border border-stone-200 p-2.5 flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="space-y-0.5">
+                                    <div className="font-bold text-stone-900">
+                                      {rec.studentName || "طالب"} —{" "}
+                                      <span className="text-[#12463a]">
+                                        {rec.durationMins || 0} دقيقة
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-stone-500">
+                                      {rec.topic || "حصة"} •{" "}
+                                      {formatDateTimeDisplay(rec.date)}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditingRecord(rec)}
+                                      className="rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 px-2 py-1 text-[11px] font-bold"
+                                    >
+                                      تعديل المدة
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteRecord(rec.id)}
+                                      className="rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2 py-1 text-[11px] font-bold"
+                                    >
+                                      حذف الحصة
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <button
                       type="submit"
                       className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-2.5 text-sm shadow-sm transition"
@@ -2123,6 +2268,33 @@ export default function App() {
                         />
                       </div>
                     </div>
+
+                    {editingStudentId && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-stone-700 mb-1">
+                            كود الطالب
+                          </label>
+                          <input
+                            type="text"
+                            value={editingStudentCode}
+                            onChange={(e) => setEditingStudentCode(e.target.value)}
+                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2 text-xs font-mono font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-stone-700 mb-1">
+                            كود ولي الأمر
+                          </label>
+                          <input
+                            type="text"
+                            value={editingParentCode}
+                            onChange={(e) => setEditingParentCode(e.target.value)}
+                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2 text-xs font-mono font-bold"
+                          />
+                        </div>
+                      </div>
+                    )}
 
                     <div>
                       <label className="block text-xs font-bold text-stone-700 mb-1">
@@ -2695,6 +2867,199 @@ export default function App() {
                                   <span className="font-mono text-[#12463a] break-all">
                                     {zLink || "غير محدد"}
                                   </span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* ================= ADMIN RECORDS & HOURS MANAGEMENT ================= */}
+                <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-stone-100 pb-3">
+                    <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                      <FileText className="w-5 h-5 text-[#12463a]" />
+                      <span>
+                        سجلات الحصص والساعات (تعديل المدة أو حذف أي سجل)
+                      </span>
+                    </h3>
+                    <input
+                      type="text"
+                      value={adminRecordFilter}
+                      onChange={(e) => setAdminRecordFilter(e.target.value)}
+                      placeholder="فلترة باسم المعلم أو الطالب أو الدرس..."
+                      className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-1.5 text-xs font-medium sm:w-64"
+                    />
+                  </div>
+
+                  {adminFilteredRecords.length === 0 ? (
+                    <p className="text-sm text-stone-500 bg-[#fbf9f5] rounded-2xl p-4 border border-stone-200/70">
+                      لا توجد سجلات حصص حالياً.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {adminFilteredRecords.map((rec) => {
+                        const isEditingThis = editingRecordId === rec.id;
+                        const tchName =
+                          getTeacherById(rec.teacherId)?.name ||
+                          rec.teacherName ||
+                          "معلم";
+                        const stdName =
+                          getStudentById(rec.studentId)?.name ||
+                          rec.studentName ||
+                          "طالب";
+
+                        return (
+                          <div
+                            key={rec.id}
+                            className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 space-y-3"
+                          >
+                            {isEditingThis ? (
+                              <form
+                                onSubmit={(e) => handleSaveRecordEdit(e, rec.id)}
+                                className="space-y-3"
+                              >
+                                <div className="flex items-center justify-between text-xs font-bold text-[#12463a]">
+                                  <span>
+                                    تعديل سجل: {stdName} (مع المعلم: {tchName})
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={cancelEditingRecord}
+                                    className="text-stone-500 hover:text-stone-800 inline-flex items-center gap-1"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>إلغاء</span>
+                                  </button>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                  <div>
+                                    <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                                      المدة بالدقائق (0 لتصفير ساعات الحصة)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={recEditDurationMins}
+                                      onChange={(e) =>
+                                        setRecEditDurationMins(e.target.value)
+                                      }
+                                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+                                    />
+                                  </div>
+
+                                  <div>
+                                    <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                                      الحضور
+                                    </label>
+                                    <select
+                                      value={recEditAttendance}
+                                      onChange={(e) =>
+                                        setRecEditAttendance(e.target.value)
+                                      }
+                                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+                                    >
+                                      <option value="present">حاضر</option>
+                                      <option value="late">متأخر</option>
+                                      <option value="absent">غائب</option>
+                                    </select>
+                                  </div>
+
+                                  <div>
+                                    <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                                      الموضوع / الدرس
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={recEditTopic}
+                                      onChange={(e) =>
+                                        setRecEditTopic(e.target.value)
+                                      }
+                                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <div>
+                                    <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                                      الواجب
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={recEditHomework}
+                                      onChange={(e) =>
+                                        setRecEditHomework(e.target.value)
+                                      }
+                                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                                      ملاحظات
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={recEditNotes}
+                                      onChange={(e) =>
+                                        setRecEditNotes(e.target.value)
+                                      }
+                                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="submit"
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2 text-xs font-bold"
+                                  >
+                                    <Save className="w-3.5 h-3.5" />
+                                    <span>حفظ التعديل</span>
+                                  </button>
+                                </div>
+                              </form>
+                            ) : (
+                              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                                <div className="space-y-1 text-xs">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-bold text-sm text-stone-900">
+                                      {stdName}
+                                    </span>
+                                    <span className="rounded-full bg-white border border-stone-200 px-2.5 py-0.5 text-[11px] font-semibold text-stone-700">
+                                      المعلم: {tchName}
+                                    </span>
+                                    <span className="rounded-full bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-[11px] font-bold">
+                                      {formatDuration(rec.durationMins)}
+                                    </span>
+                                  </div>
+                                  <div className="text-stone-600">
+                                    الموضوع: {rec.topic || "متابعة"} • التاريخ:{" "}
+                                    {formatDateTimeDisplay(rec.date)}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditingRecord(rec)}
+                                    className="inline-flex items-center gap-1 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 text-amber-950 border border-amber-400/40 px-3 py-1.5 text-xs font-bold"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    <span>تعديل</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteRecord(rec.id)}
+                                    className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>حذف</span>
+                                  </button>
                                 </div>
                               </div>
                             )}
