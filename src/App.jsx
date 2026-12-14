@@ -82,16 +82,20 @@ function isValidUrl(url) {
   return trimmed.startsWith("https://") || trimmed.startsWith("http://");
 }
 
+function getSupabaseHeaders(extra = {}) {
+  return {
+    apikey: SUPABASE_ANON_KEY,
+    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    "Content-Type": "application/json",
+    ...extra,
+  };
+}
+
 async function fetchCloudState() {
   const endpoint = `${SUPABASE_URL}/rest/v1/platform_state?id=eq.main&select=data`;
   const res = await fetch(endpoint, {
     method: "GET",
-    headers: {
-      apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
+    headers: getSupabaseHeaders({ Accept: "application/json" }),
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
@@ -108,12 +112,9 @@ async function saveCloudState(stateObj) {
   const endpoint = `${SUPABASE_URL}/rest/v1/platform_state?on_conflict=id`;
   const res = await fetch(endpoint, {
     method: "POST",
-    headers: {
-      apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      "Content-Type": "application/json",
+    headers: getSupabaseHeaders({
       Prefer: "resolution=merge-duplicates,return=representation",
-    },
+    }),
     body: JSON.stringify([
       {
         id: "main",
@@ -289,7 +290,7 @@ export default function App() {
     };
   }, [state]);
 
-  // Whenever selected teacher in Student form changes, sync student zoom if not manually overridden
+  // Sync student zoom automatically from selected teacher unless manually customized
   useEffect(() => {
     if (studentZoomCustom) return;
     const selectedTeacher = state.teachers.find((t) => t.id === studentTeacherId);
@@ -835,7 +836,7 @@ export default function App() {
   return (
     <div
       dir="rtl"
-      className="min-h-screen bg-stone-100 text-stone-800 font-sans selection:bg-emerald-200 selection:text-emerald-950"
+      className="min-h-screen bg-stone-100/90 text-stone-800 font-sans selection:bg-emerald-200 selection:text-emerald-950"
     >
       {/* Toast Notification */}
       {toast && (
@@ -843,9 +844,9 @@ export default function App() {
           <div
             className={`flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium shadow-xl border backdrop-blur-md transition-all ${
               toast.type === "success"
-                ? "bg-emerald-900 text-emerald-50 border-emerald-700"
+                ? "bg-emerald-950 text-emerald-50 border-emerald-800"
                 : toast.type === "warning"
-                ? "bg-amber-900 text-amber-50 border-amber-700"
+                ? "bg-amber-950 text-amber-50 border-amber-800"
                 : toast.type === "info"
                 ? "bg-slate-900 text-slate-50 border-slate-700"
                 : "bg-stone-900 text-white border-stone-700"
@@ -864,7 +865,7 @@ export default function App() {
       )}
 
       {/* Top Header */}
-      <header className="bg-gradient-to-l from-emerald-950 via-emerald-900 to-teal-900 text-white shadow-lg border-b border-emerald-800/60">
+      <header className="bg-gradient-to-l from-emerald-950 via-emerald-900 to-teal-950 text-white shadow-lg border-b border-emerald-800/60">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             {/* Brand Title */}
@@ -920,7 +921,7 @@ export default function App() {
                 type="button"
                 onClick={() => syncFromCloud(false)}
                 title="تحديث البيانات من السحابة"
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 px-3 py-1.5 text-xs font-medium text-emerald-50 border border-white/15 transition"
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 px-3.5 py-1.5 text-xs font-medium text-emerald-50 border border-white/15 transition"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>مزامنة</span>
