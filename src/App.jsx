@@ -235,19 +235,10 @@ export default function App() {
   const [editingStudentId, setEditingStudentId] = useState(null);
   const [expandedStudentId, setExpandedStudentId] = useState(null);
 
-  const [adminSearch, setAdminSearch] = useState("");
-  const [copiedCode, setCopiedCode] = useState("");
-
-  // Session & Attendance states for Teacher
-  const [sessionStudentId, setSessionStudentId] = useState("");
-  const [sessionDateTime, setSessionDateTime] = useState("");
-  const [sessionDurationMins, setSessionDurationMins] = useState(30);
-  const [sessionTopic, setSessionTopic] = useState("");
-  const [sessionHomework, setSessionHomework] = useState("");
-  const [sessionAttendance, setSessionAttendance] = useState("present");
-  const [sessionNotes, setSessionNotes] = useState("");
-
-  // Teacher weekly schedule form states (12-hour format: from -> to)
+  // Admin schedule management states (Admin controls teacher schedules)
+  const [adminScheduleTeacherId, setAdminScheduleTeacherId] = useState("");
+  const [adminScheduleFilterTeacherId, setAdminScheduleFilterTeacherId] =
+    useState("");
   const [scheduleDay, setScheduleDay] = useState(() => {
     const jsDay = new Date().getDay();
     const map = {
@@ -267,10 +258,21 @@ export default function App() {
   const [toHour, setToHour] = useState("05");
   const [toMinute, setToMinute] = useState("30");
   const [toPeriod, setToPeriod] = useState("م");
-
   const [scheduleStudentId, setScheduleStudentId] = useState("");
   const [scheduleLesson, setScheduleLesson] = useState("");
   const [scheduleZoom, setScheduleZoom] = useState("");
+
+  const [adminSearch, setAdminSearch] = useState("");
+  const [copiedCode, setCopiedCode] = useState("");
+
+  // Session & Attendance states for Teacher
+  const [sessionStudentId, setSessionStudentId] = useState("");
+  const [sessionDateTime, setSessionDateTime] = useState("");
+  const [sessionDurationMins, setSessionDurationMins] = useState(30);
+  const [sessionTopic, setSessionTopic] = useState("");
+  const [sessionHomework, setSessionHomework] = useState("");
+  const [sessionAttendance, setSessionAttendance] = useState("present");
+  const [sessionNotes, setSessionNotes] = useState("");
 
   // Active live session tracker
   const [liveSession, setLiveSession] = useState(null);
@@ -390,6 +392,13 @@ export default function App() {
       clearTimeout(timer);
     };
   }, [state]);
+
+  // Keep admin schedule teacher selection synced when teachers list updates
+  useEffect(() => {
+    if (!adminScheduleTeacherId && state.teachers.length > 0) {
+      setAdminScheduleTeacherId(state.teachers[0].id);
+    }
+  }, [state.teachers, adminScheduleTeacherId]);
 
   // Sync student zoom automatically from selected teacher unless manually customized
   useEffect(() => {
@@ -662,7 +671,6 @@ export default function App() {
       const firstStudent = state.students.find((s) => s.teacherId === found.id);
       if (firstStudent) {
         setSessionStudentId(firstStudent.id);
-        setScheduleStudentId(firstStudent.id);
       }
       showToast(`أهلاً بك يا معلم ${found.name}`, "success");
     } else {
@@ -698,14 +706,20 @@ export default function App() {
     }
   };
 
-  // Teacher weekly schedule CRUD (12-hour range: from -> to)
-  const handleAddScheduleLesson = (e, teacherId) => {
+  // Admin schedule CRUD (Admin controls teacher schedule; teacher only views and joins Zoom)
+  const handleAdminAddScheduleLesson = (e) => {
     e.preventDefault();
+    const targetTeacherId = adminScheduleTeacherId || state.teachers[0]?.id || "";
+    if (!targetTeacherId) {
+      showToast("أضف معلماً أولاً لتعيين جدول له", "warning");
+      return;
+    }
     if (!scheduleLesson.trim()) {
       showToast("يرجى كتابة اسم الدرس أو الجزء/السورة", "warning");
       return;
     }
-    const tch = getTeacherById(teacherId);
+
+    const tch = getTeacherById(targetTeacherId);
     const std = getStudentById(scheduleStudentId);
     const zoomToUse =
       scheduleZoom.trim() || getStudentZoomLink(std) || tch?.zoomUrl?.trim() || "";
@@ -714,7 +728,8 @@ export default function App() {
 
     const newItem = {
       id: `sch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      teacherId,
+      teacherId: targetTeacherId,
+      teacherName: tch?.name || "معلم",
       day: scheduleDay,
       fromHour,
       fromMinute,
@@ -735,15 +750,18 @@ export default function App() {
       schedules: [...prev.schedules, newItem],
     }));
     setScheduleLesson("");
-    showToast(`تم إضافة الدرس (${rangeLabel}) إلى يوم ${scheduleDay}`, "success");
+    showToast(
+      `تم إضافة الموعد (${rangeLabel}) لجدول المعلم ${tch?.name || ""}`,
+      "success"
+    );
   };
 
-  const handleDeleteScheduleLesson = (id) => {
+  const handleAdminDeleteScheduleLesson = (id) => {
     setState((prev) => ({
       ...prev,
       schedules: prev.schedules.filter((item) => item.id !== id),
     }));
-    showToast("تم حذف الدرس من الجدول", "info");
+    showToast("تم حذف الموعد من الجدول", "info");
   };
 
   // Start Zoom session (for Teacher or Student)
@@ -751,7 +769,7 @@ export default function App() {
     const cleanUrl = (zoomUrl || "").trim();
     if (!cleanUrl) {
       showToast(
-        "لم يتم تحديد رابط زوم ثابت بعد؛ يرجى إضافته من الإدارة أو المعلم.",
+        "لم يتم تحديد رابط زوم ثابت بعد؛ يرجى إضافته من الإدارة.",
         "warning"
       );
       return;
@@ -967,6 +985,13 @@ export default function App() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.students, state.teachers, adminSearch]);
+
+  const adminFilteredSchedules = useMemo(() => {
+    if (!adminScheduleFilterTeacherId) return state.schedules;
+    return state.schedules.filter(
+      (item) => item.teacherId === adminScheduleFilterTeacherId
+    );
+  }, [state.schedules, adminScheduleFilterTeacherId]);
 
   const loggedInTeacher = useMemo(
     () => state.teachers.find((t) => t.id === loggedInTeacherId) || null,
@@ -1510,282 +1535,110 @@ export default function App() {
                 </div>
 
                 {teacherTab === "schedule" ? (
-                  /* ================= TEACHER SCHEDULE TAB (12H: FROM -> TO) ================= */
-                  <div className="space-y-6">
-                    <form
-                      onSubmit={(e) => handleAddScheduleLesson(e, loggedInTeacher.id)}
-                      className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
-                    >
-                      <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-                        <Calendar className="w-5 h-5 text-[#12463a]" />
-                        <span>إضافة درس إلى جدول المعلم (نظام 12 ساعة)</span>
-                      </h3>
+                  /* ================= TEACHER SCHEDULE TAB (READ-ONLY + ZOOM JOIN ONLY) ================= */
+                  <div className="space-y-4">
+                    <div className="bg-amber-50/90 rounded-2xl border border-amber-300/70 px-4 py-3 text-xs font-semibold text-amber-950 flex items-center justify-between gap-2">
+                      <span>
+                        جدولك مُعد بواسطة الإدارة — يمكنك عرض المواعيد والطلاب والدخول مباشرة إلى حصة الزوم.
+                      </span>
+                      <span className="font-bold text-[#12463a] shrink-0">
+                        عرض فقط
+                      </span>
+                    </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-bold text-stone-700 mb-1">
-                            اليوم
-                          </label>
-                          <select
-                            value={scheduleDay}
-                            onChange={(e) => setScheduleDay(e.target.value)}
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          >
-                            {DAYS_OF_WEEK.map((d) => (
-                              <option key={d} value={d}>
-                                {d} {d === todayArabicName ? "(اليوم)" : ""}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-stone-700 mb-1">
-                            الطالب / الحلقة
-                          </label>
-                          <select
-                            value={scheduleStudentId}
-                            onChange={(e) => setScheduleStudentId(e.target.value)}
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          >
-                            <option value="">حلقة عامة / كل الطلاب</option>
-                            {state.students
-                              .filter((s) => s.teacherId === loggedInTeacher.id)
-                              .map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.name} ({s.code})
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      {/* From -> To in 12-hour format */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {/* From */}
-                        <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
-                          <label className="block text-xs font-extrabold text-[#12463a]">
-                            من الساعة (12 ساعة)
-                          </label>
-                          <div className="grid grid-cols-3 gap-2">
-                            <select
-                              value={fromHour}
-                              onChange={(e) => setFromHour(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
-                            >
-                              {HOURS_12.map((h) => (
-                                <option key={h} value={h}>
-                                  {h}
-                                </option>
-                              ))}
-                            </select>
-
-                            <select
-                              value={fromMinute}
-                              onChange={(e) => setFromMinute(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
-                            >
-                              {MINUTES_LIST.map((m) => (
-                                <option key={m} value={m}>
-                                  {m}
-                                </option>
-                              ))}
-                            </select>
-
-                            <select
-                              value={fromPeriod}
-                              onChange={(e) => setFromPeriod(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-bold text-[#12463a]"
-                            >
-                              <option value="ص">ص</option>
-                              <option value="م">م</option>
-                            </select>
-                          </div>
-                        </div>
-
-                        {/* To */}
-                        <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
-                          <label className="block text-xs font-extrabold text-amber-900">
-                            إلى الساعة (12 ساعة)
-                          </label>
-                          <div className="grid grid-cols-3 gap-2">
-                            <select
-                              value={toHour}
-                              onChange={(e) => setToHour(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
-                            >
-                              {HOURS_12.map((h) => (
-                                <option key={h} value={h}>
-                                  {h}
-                                </option>
-                              ))}
-                            </select>
-
-                            <select
-                              value={toMinute}
-                              onChange={(e) => setToMinute(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
-                            >
-                              {MINUTES_LIST.map((m) => (
-                                <option key={m} value={m}>
-                                  {m}
-                                </option>
-                              ))}
-                            </select>
-
-                            <select
-                              value={toPeriod}
-                              onChange={(e) => setToPeriod(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-bold text-amber-900"
-                            >
-                              <option value="ص">ص</option>
-                              <option value="م">م</option>
-                            </select>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-bold text-stone-700 mb-1">
-                            الدرس / السورة / الموضوع *
-                          </label>
-                          <input
-                            type="text"
-                            value={scheduleLesson}
-                            onChange={(e) => setScheduleLesson(e.target.value)}
-                            placeholder="مثال: سورة البقرة (1 - 15) • أحكام النون الساكنة"
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-stone-700 mb-1">
-                            رابط الزوم (اختياري - يأخذ رابط المعلم تلقائياً)
-                          </label>
-                          <input
-                            type="url"
-                            value={scheduleZoom}
-                            onChange={(e) => setScheduleZoom(e.target.value)}
-                            placeholder={loggedInTeacher.zoomUrl || "https://zoom.us/j/..."}
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
-                        </div>
-                      </div>
-
-                      <button
-                        type="submit"
-                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-2.5 text-sm shadow-sm transition"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>إضافة للجدول</span>
-                      </button>
-                    </form>
-
-                    {/* Days & Lessons List (Day followed by its lessons) */}
-                    <div className="space-y-4">
-                      {DAYS_OF_WEEK.map((dayName) => {
-                        const dayLessons = state.schedules.filter(
-                          (item) =>
-                            item.teacherId === loggedInTeacher.id &&
-                            item.day === dayName
-                        );
-                        const isToday = dayName === todayArabicName;
-                        return (
-                          <div
-                            key={dayName}
-                            className={`bg-white rounded-3xl shadow-sm border p-5 space-y-3 ${
-                              isToday
-                                ? "border-amber-400 ring-2 ring-amber-200/70"
-                                : "border-amber-900/15"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-                              <div className="flex items-center gap-2">
-                                <span className="text-base font-extrabold text-stone-900">
-                                  {dayName}
-                                </span>
-                                {isToday && (
-                                  <span className="rounded-full bg-amber-400/20 text-amber-950 border border-amber-400/40 px-2.5 py-0.5 text-[11px] font-bold">
-                                    اليوم
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-xs font-semibold text-stone-500">
-                                {dayLessons.length} دروس
+                    {DAYS_OF_WEEK.map((dayName) => {
+                      const dayLessons = state.schedules.filter(
+                        (item) =>
+                          item.teacherId === loggedInTeacher.id &&
+                          item.day === dayName
+                      );
+                      const isToday = dayName === todayArabicName;
+                      return (
+                        <div
+                          key={dayName}
+                          className={`bg-white rounded-3xl shadow-sm border p-5 space-y-3 ${
+                            isToday
+                              ? "border-amber-400 ring-2 ring-amber-200/70"
+                              : "border-amber-900/15"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+                            <div className="flex items-center gap-2">
+                              <span className="text-base font-extrabold text-stone-900">
+                                {dayName}
                               </span>
+                              {isToday && (
+                                <span className="rounded-full bg-amber-400/20 text-amber-950 border border-amber-400/40 px-2.5 py-0.5 text-[11px] font-bold">
+                                  اليوم
+                                </span>
+                              )}
                             </div>
+                            <span className="text-xs font-semibold text-stone-500">
+                              {dayLessons.length} حصص
+                            </span>
+                          </div>
 
-                            {dayLessons.length === 0 ? (
-                              <p className="text-xs text-stone-400 py-1">
-                                لا توجد دروس مضافة في يوم {dayName}.
-                              </p>
-                            ) : (
-                              <div className="space-y-2.5">
-                                {dayLessons.map((item) => {
-                                  const zLink =
-                                    item.zoomUrl || loggedInTeacher.zoomUrl || "";
-                                  return (
-                                    <div
-                                      key={item.id}
-                                      className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                                    >
-                                      <div className="space-y-1">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                          <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-[#12463a]">
-                                            <Clock className="w-3 h-3 text-amber-600" />
-                                            {format12hRange(item)}
-                                          </span>
-                                          <span className="text-sm font-bold text-stone-900">
-                                            {item.lesson}
-                                          </span>
-                                        </div>
-                                        <div className="text-xs text-stone-600">
-                                          الطالب / الحلقة:{" "}
-                                          <span className="font-semibold text-stone-800">
-                                            {item.studentName || "حلقة عامة"}
-                                          </span>
-                                        </div>
+                          {dayLessons.length === 0 ? (
+                            <p className="text-xs text-stone-400 py-1">
+                              لا توجد حصص مجدولة في يوم {dayName}.
+                            </p>
+                          ) : (
+                            <div className="space-y-2.5">
+                              {dayLessons.map((item) => {
+                                const stdObj = getStudentById(item.studentId);
+                                const zLink =
+                                  item.zoomUrl ||
+                                  getStudentZoomLink(stdObj) ||
+                                  loggedInTeacher.zoomUrl ||
+                                  "";
+                                return (
+                                  <div
+                                    key={item.id}
+                                    className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                                  >
+                                    <div className="space-y-1">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-[#12463a]">
+                                          <Clock className="w-3 h-3 text-amber-600" />
+                                          {format12hRange(item)}
+                                        </span>
+                                        <span className="text-sm font-bold text-stone-900">
+                                          {item.studentName || "حلقة عامة"}
+                                        </span>
                                       </div>
-
-                                      <div className="flex items-center gap-2">
-                                        {zLink && (
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              startZoomSession({
-                                                actorRole: "teacher",
-                                                teacherId: loggedInTeacher.id,
-                                                studentId: item.studentId,
-                                                zoomUrl: zLink,
-                                              })
-                                            }
-                                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3 py-1.5 text-xs font-bold transition"
-                                          >
-                                            <Video className="w-3.5 h-3.5" />
-                                            <span>بدء الحصة</span>
-                                          </button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            handleDeleteScheduleLesson(item.id)
-                                          }
-                                          className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold transition"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                          <span>حذف</span>
-                                        </button>
+                                      <div className="text-xs text-stone-600">
+                                        الدرس / الموضوع:{" "}
+                                        <span className="font-semibold text-stone-800">
+                                          {item.lesson}
+                                        </span>
                                       </div>
                                     </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+
+                                    {zLink && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          startZoomSession({
+                                            actorRole: "teacher",
+                                            teacherId: loggedInTeacher.id,
+                                            studentId: item.studentId,
+                                            zoomUrl: zLink,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3.5 py-2 text-xs font-bold transition shrink-0"
+                                      >
+                                        <Video className="w-3.5 h-3.5" />
+                                        <span>دخول زوم</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
                   /* ================= TEACHER OVERVIEW TAB ================= */
@@ -2044,7 +1897,7 @@ export default function App() {
                       دخول الإدارة
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل كلمة مرور الإدارة لإدارة المعلمين والطلاب والأكواد.
+                      أدخل كلمة مرور الإدارة لإدارة المعلمين والطلاب والجداول والأكواد.
                     </p>
                   </div>
                 </div>
@@ -2098,10 +1951,10 @@ export default function App() {
                     </div>
                     <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5">
                       <div className="text-xs text-[#12463a] font-bold">
-                        الحصص المسجلة
+                        مواعيد الجداول
                       </div>
                       <div className="text-xl font-extrabold text-stone-900 mt-0.5">
-                        {state.records.length}
+                        {state.schedules.length}
                       </div>
                     </div>
                   </div>
@@ -2220,7 +2073,7 @@ export default function App() {
                     </button>
                   </form>
 
-                  {/* Student Form (Name, Age, Teacher, Fixed Zoom) */}
+                  {/* Student Form */}
                   <form
                     onSubmit={handleSaveStudent}
                     className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
@@ -2335,6 +2188,284 @@ export default function App() {
                       </span>
                     </button>
                   </form>
+                </div>
+
+                {/* ================= ADMIN SCHEDULE CONTROL PANEL ================= */}
+                <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-stone-100 pb-3">
+                    <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
+                      <Calendar className="w-5 h-5 text-[#12463a]" />
+                      <span>إدارة جداول المعلمين (تحكم كامل للإدارة فقط)</span>
+                    </h3>
+                    <span className="text-xs font-semibold text-amber-900 bg-amber-400/20 border border-amber-400/40 rounded-full px-3 py-1">
+                      المعلم يعرض الجدول فقط ولا يملك تعديله
+                    </span>
+                  </div>
+
+                  <form
+                    onSubmit={handleAdminAddScheduleLesson}
+                    className="space-y-4"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                          اختر المعلم *
+                        </label>
+                        <select
+                          value={adminScheduleTeacherId}
+                          onChange={(e) => {
+                            setAdminScheduleTeacherId(e.target.value);
+                            setScheduleStudentId("");
+                          }}
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm font-semibold"
+                        >
+                          <option value="">اختر المعلم</option>
+                          {state.teachers.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                          اليوم
+                        </label>
+                        <select
+                          value={scheduleDay}
+                          onChange={(e) => setScheduleDay(e.target.value)}
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                        >
+                          {DAYS_OF_WEEK.map((d) => (
+                            <option key={d} value={d}>
+                              {d} {d === todayArabicName ? "(اليوم)" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                          الطالب
+                        </label>
+                        <select
+                          value={scheduleStudentId}
+                          onChange={(e) => setScheduleStudentId(e.target.value)}
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                        >
+                          <option value="">حلقة عامة / كل الطلاب</option>
+                          {state.students
+                            .filter(
+                              (s) =>
+                                !adminScheduleTeacherId ||
+                                s.teacherId === adminScheduleTeacherId
+                            )
+                            .map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name} ({s.code})
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* From -> To in 12-hour format */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
+                        <label className="block text-xs font-extrabold text-[#12463a]">
+                          من الساعة (12 ساعة)
+                        </label>
+                        <div className="grid grid-cols-3 gap-2">
+                          <select
+                            value={fromHour}
+                            onChange={(e) => setFromHour(e.target.value)}
+                            className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                          >
+                            {HOURS_12.map((h) => (
+                              <option key={h} value={h}>
+                                {h}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={fromMinute}
+                            onChange={(e) => setFromMinute(e.target.value)}
+                            className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                          >
+                            {MINUTES_LIST.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={fromPeriod}
+                            onChange={(e) => setFromPeriod(e.target.value)}
+                            className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-bold text-[#12463a]"
+                          >
+                            <option value="ص">ص</option>
+                            <option value="م">م</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
+                        <label className="block text-xs font-extrabold text-amber-900">
+                          إلى الساعة (12 ساعة)
+                        </label>
+                        <div className="grid grid-cols-3 gap-2">
+                          <select
+                            value={toHour}
+                            onChange={(e) => setToHour(e.target.value)}
+                            className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                          >
+                            {HOURS_12.map((h) => (
+                              <option key={h} value={h}>
+                                {h}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={toMinute}
+                            onChange={(e) => setToMinute(e.target.value)}
+                            className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                          >
+                            {MINUTES_LIST.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={toPeriod}
+                            onChange={(e) => setToPeriod(e.target.value)}
+                            className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-bold text-amber-900"
+                          >
+                            <option value="ص">ص</option>
+                            <option value="م">م</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                          الدرس / السورة / الموضوع *
+                        </label>
+                        <input
+                          type="text"
+                          value={scheduleLesson}
+                          onChange={(e) => setScheduleLesson(e.target.value)}
+                          placeholder="مثال: سورة البقرة (1 - 15)"
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                          رابط الزوم (اختياري - يأخذ رابط المعلم/الطالب تلقائياً)
+                        </label>
+                        <input
+                          type="url"
+                          value={scheduleZoom}
+                          onChange={(e) => setScheduleZoom(e.target.value)}
+                          placeholder="https://zoom.us/j/..."
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-2.5 text-sm shadow-sm transition"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>إضافة الموعد لجدول المعلم</span>
+                    </button>
+                  </form>
+
+                  {/* Filter & View Scheduled Slots */}
+                  <div className="pt-4 border-t border-stone-100 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <span className="text-xs font-extrabold text-stone-800">
+                        المواعيد المضافة ({adminFilteredSchedules.length})
+                      </span>
+                      <select
+                        value={adminScheduleFilterTeacherId}
+                        onChange={(e) =>
+                          setAdminScheduleFilterTeacherId(e.target.value)
+                        }
+                        className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-1.5 text-xs font-bold"
+                      >
+                        <option value="">كل المعلمين</option>
+                        {state.teachers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {adminFilteredSchedules.length === 0 ? (
+                      <p className="text-xs text-stone-400 py-2">
+                        لا توجد مواعيد مضافة في الجداول حالياً.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {adminFilteredSchedules.map((item) => {
+                          const tch = getTeacherById(item.teacherId);
+                          return (
+                            <div
+                              key={item.id}
+                              className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="rounded-lg bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-xs font-bold">
+                                    {item.day}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-amber-950">
+                                    <Clock className="w-3 h-3 text-amber-600" />
+                                    {format12hRange(item)}
+                                  </span>
+                                  <span className="text-xs font-bold text-stone-900">
+                                    المعلم: {tch?.name || item.teacherName || "معلم"}
+                                  </span>
+                                </div>
+                                <div className="text-xs text-stone-600">
+                                  الطالب:{" "}
+                                  <span className="font-semibold text-stone-800">
+                                    {item.studentName || "حلقة عامة"}
+                                  </span>{" "}
+                                  • الدرس:{" "}
+                                  <span className="font-semibold text-stone-800">
+                                    {item.lesson}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAdminDeleteScheduleLesson(item.id)
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold transition self-start sm:self-center"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>حذف</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Teachers Roster & Details (Hours right next to teacher name) */}
