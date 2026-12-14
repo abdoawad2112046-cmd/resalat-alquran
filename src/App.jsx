@@ -8,7 +8,6 @@ import {
   Clock,
   Calendar,
   CheckCircle2,
-  XCircle,
   AlertCircle,
   Plus,
   Trash2,
@@ -19,25 +18,20 @@ import {
   FileText,
   Share2,
   Bell,
-  Sparkles,
   RefreshCw,
   Cloud,
   HardDrive,
   Search,
   KeyRound,
   GraduationCap,
-  Phone,
   ExternalLink,
   ChevronDown,
   ChevronUp,
-  Award,
-  Layers,
-  Filter,
 } from "lucide-react";
 
 const SUPABASE_URL = "https://lemwhzaewqrlzlhnamxc.supabase.co";
 const SUPABASE_ANON_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxlbXdoemFld3FybHpsaG5hbXhjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3MzY2NTMsImV4cCI6MjA4MTMxMjY1M30.yJhbGc101JIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxlbXdoemFld3FybHpsaG5hbXhjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3MzY2NTMsImV4cCI6MjA4MTMxMjY1M30.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxlbXdoemFld3FybHpsaG5hbXhjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU3MzY2NTMsImV4cCI6MjA4MTMxMjY1M30";
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxlbXdoemFld3FybHpsaG5hbXhjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxOTM5NjUsImV4cCI6MjExMjc2OTk2NX0.IuVZGdOoWv9tMgnyKidMEai7PWJO_KIdDVwOmPQjyM4";
 
 const ADMIN_PASSCODE = "Risaltelquran###21112007";
 const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v2";
@@ -174,8 +168,6 @@ export default function App() {
 
   const [studentName, setStudentName] = useState("");
   const [studentAge, setStudentAge] = useState("");
-  const [studentPhone, setStudentPhone] = useState("");
-  const [studentParentPhone, setStudentParentPhone] = useState("");
   const [studentTeacherId, setStudentTeacherId] = useState("");
   const [studentZoom, setStudentZoom] = useState("");
   const [studentZoomCustom, setStudentZoomCustom] = useState(false);
@@ -408,7 +400,6 @@ export default function App() {
               }
             : t
         );
-        // Also update students assigned to this teacher if they didn't set a custom zoom
         const updatedStudents = prev.students.map((s) => {
           if (s.teacherId === editingTeacherId && !s.hasCustomZoom) {
             return { ...s, zoomUrl: cleanZoom };
@@ -469,8 +460,6 @@ export default function App() {
   const resetStudentForm = () => {
     setStudentName("");
     setStudentAge("");
-    setStudentPhone("");
-    setStudentParentPhone("");
     setStudentTeacherId("");
     setStudentZoom("");
     setStudentZoomCustom(false);
@@ -497,8 +486,6 @@ export default function App() {
                 ...s,
                 name: studentName.trim(),
                 age: studentAge.trim(),
-                phone: studentPhone.trim(),
-                parentPhone: studentParentPhone.trim(),
                 teacherId: studentTeacherId,
                 zoomUrl: resolvedZoom,
                 hasCustomZoom:
@@ -519,8 +506,6 @@ export default function App() {
       parentCode: generateCode("PRT"),
       name: studentName.trim(),
       age: studentAge.trim(),
-      phone: studentPhone.trim(),
-      parentPhone: studentParentPhone.trim(),
       teacherId: studentTeacherId,
       zoomUrl: resolvedZoom,
       hasCustomZoom:
@@ -544,8 +529,6 @@ export default function App() {
     setEditingStudentId(std.id);
     setStudentName(std.name || "");
     setStudentAge(std.age || "");
-    setStudentPhone(std.phone || "");
-    setStudentParentPhone(std.parentPhone || "");
     setStudentTeacherId(std.teacherId || "");
     setStudentZoom(getStudentZoomLink(std));
     setStudentZoomCustom(Boolean(std.hasCustomZoom));
@@ -611,7 +594,10 @@ export default function App() {
   const startZoomSession = ({ actorRole, teacherId, studentId, zoomUrl }) => {
     const cleanUrl = (zoomUrl || "").trim();
     if (!cleanUrl) {
-      showToast("لم يتم تحديد رابط زوم ثابت بعد؛ يرجى إضافته من الإدارة أو المعلم.", "warning");
+      showToast(
+        "لم يتم تحديد رابط زوم ثابت بعد؛ يرجى إضافته من الإدارة أو المعلم.",
+        "warning"
+      );
       return;
     }
     if (!isValidUrl(cleanUrl)) {
@@ -629,7 +615,6 @@ export default function App() {
     };
     setLiveSession(sessionRecord);
 
-    // Also create a scheduled/active session entry if teacher starts it
     if (actorRole === "teacher" && teacherId) {
       const newSess = {
         id: `sess_${Date.now()}`,
@@ -676,7 +661,10 @@ export default function App() {
         ...prev,
         records: [record, ...prev.records],
       }));
-      showToast(`تم إنهاء الحصة وتسجيل ${elapsedMins} دقيقة في سجل المعلم`, "success");
+      showToast(
+        `تم إنهاء الحصة وتسجيل ${elapsedMins} دقيقة في سجل المعلم`,
+        "success"
+      );
     } else {
       showToast("تم إنهاء جلسة الزوم", "info");
     }
@@ -730,7 +718,9 @@ export default function App() {
       teacherName: tch?.name || "معلم",
       studentId: std.id,
       studentName: std.name,
-      date: sessionDateTime ? new Date(sessionDateTime).toISOString() : new Date().toISOString(),
+      date: sessionDateTime
+        ? new Date(sessionDateTime).toISOString()
+        : new Date().toISOString(),
       durationMins: sessionAttendance === "absent" ? 0 : mins,
       attendance: sessionAttendance,
       topic: sessionTopic.trim() || "متابعة حفظ ومراجعة",
@@ -769,7 +759,9 @@ export default function App() {
       `• رابط الزوم الثابت: ${getStudentZoomLink(student) || "غير مضاف"}`,
       `• إجمالي الحصص: ${stdRecords.length} | حضور: ${presentCount} | غياب: ${absentCount}`,
       `• إجمالي مدة الحصص: ${formatDuration(totalMins)}`,
-      latest ? `• آخر حصة: ${latest.topic || "متابعة"} (${formatDateTimeDisplay(latest.date)})` : "",
+      latest
+        ? `• آخر حصة: ${latest.topic || "متابعة"} (${formatDateTimeDisplay(latest.date)})`
+        : "",
       latest?.homework ? `• الواجب المطلوب: ${latest.homework}` : "",
       latest?.notes ? `• ملاحظات المعلم: ${latest.notes}` : "",
     ]
@@ -898,8 +890,6 @@ export default function App() {
                     ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/40"
                     : cloudStatus === "saving"
                     ? "bg-sky-500/20 text-sky-200 border-sky-400/40"
-                    : cloudStatus === "checking"
-                    ? "bg-amber-500/20 text-amber-200 border-amber-400/40"
                     : "bg-amber-500/20 text-amber-200 border-amber-400/40"
                 }`}
               >
@@ -1730,7 +1720,7 @@ export default function App() {
                     </button>
                   </form>
 
-                  {/* Student Form (with Teacher's Fixed Zoom Link) */}
+                  {/* Student Form (Name, Age, Teacher, Fixed Zoom) */}
                   <form
                     onSubmit={handleSaveStudent}
                     className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 space-y-4"
@@ -1769,29 +1759,6 @@ export default function App() {
 
                       <div>
                         <label className="block text-xs font-bold text-stone-700 mb-1">
-                          المعلم المسؤول
-                        </label>
-                        <select
-                          value={studentTeacherId}
-                          onChange={(e) => {
-                            setStudentTeacherId(e.target.value);
-                            setStudentZoomCustom(false);
-                          }}
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                        >
-                          <option value="">اختر المعلم</option>
-                          {state.teachers.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name} ({t.code})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
                           العمر
                         </label>
                         <input
@@ -1799,35 +1766,30 @@ export default function App() {
                           value={studentAge}
                           onChange={(e) => setStudentAge(e.target.value)}
                           placeholder="مثال: 10 سنوات"
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
                         />
                       </div>
+                    </div>
 
-                      <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
-                          رقم الطالب
-                        </label>
-                        <input
-                          type="text"
-                          value={studentPhone}
-                          onChange={(e) => setStudentPhone(e.target.value)}
-                          placeholder="01xxxxxxxxx"
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
-                          رقم ولي الأمر
-                        </label>
-                        <input
-                          type="text"
-                          value={studentParentPhone}
-                          onChange={(e) => setStudentParentPhone(e.target.value)}
-                          placeholder="01xxxxxxxxx"
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                        />
-                      </div>
+                    <div>
+                      <label className="block text-xs font-bold text-stone-700 mb-1">
+                        المعلم المسؤول
+                      </label>
+                      <select
+                        value={studentTeacherId}
+                        onChange={(e) => {
+                          setStudentTeacherId(e.target.value);
+                          setStudentZoomCustom(false);
+                        }}
+                        className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      >
+                        <option value="">اختر المعلم</option>
+                        {state.teachers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({t.code})
+                          </option>
+                        ))}
+                      </select>
                     </div>
 
                     <div>
@@ -2040,6 +2002,7 @@ export default function App() {
                                     )}
                                   </div>
                                   <div className="text-xs text-stone-500 mt-0.5">
+                                    {std.age ? `العمر: ${std.age} • ` : ""}
                                     المعلم:{" "}
                                     <span className="font-semibold text-stone-700">
                                       {tch?.name || "غير محدد"}
@@ -2098,16 +2061,6 @@ export default function App() {
                                     {zLink || "غير محدد"}
                                   </span>
                                 </div>
-                                {std.parentPhone && (
-                                  <div>
-                                    <span className="text-stone-500">
-                                      هاتف ولي الأمر:
-                                    </span>{" "}
-                                    <span className="font-semibold text-stone-800">
-                                      {std.parentPhone}
-                                    </span>
-                                  </div>
-                                )}
                               </div>
                             )}
                           </div>
