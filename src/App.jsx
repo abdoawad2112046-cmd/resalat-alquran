@@ -48,6 +48,36 @@ const DAYS_OF_WEEK = [
   "الجمعة",
 ];
 
+const HOURS_12 = [
+  "01",
+  "02",
+  "03",
+  "04",
+  "05",
+  "06",
+  "07",
+  "08",
+  "09",
+  "10",
+  "11",
+  "12",
+];
+
+const MINUTES_LIST = [
+  "00",
+  "05",
+  "10",
+  "15",
+  "20",
+  "25",
+  "30",
+  "35",
+  "40",
+  "45",
+  "50",
+  "55",
+];
+
 const INITIAL_STATE = {
   teachers: [],
   students: [],
@@ -88,6 +118,19 @@ function formatDateTimeDisplay(isoOrLocal) {
     dateStyle: "medium",
     timeStyle: "short",
   });
+}
+
+function format12hRange(item) {
+  if (item?.fromHour && item?.toHour) {
+    const fromPart = `${item.fromHour}:${item.fromMinute || "00"} ${
+      item.fromPeriod || "م"
+    }`;
+    const toPart = `${item.toHour}:${item.toMinute || "00"} ${
+      item.toPeriod || "م"
+    }`;
+    return `من ${fromPart} إلى ${toPart}`;
+  }
+  return item?.time || "";
 }
 
 function isValidUrl(url) {
@@ -204,7 +247,7 @@ export default function App() {
   const [sessionAttendance, setSessionAttendance] = useState("present");
   const [sessionNotes, setSessionNotes] = useState("");
 
-  // Teacher weekly schedule form states
+  // Teacher weekly schedule form states (12-hour format: from -> to)
   const [scheduleDay, setScheduleDay] = useState(() => {
     const jsDay = new Date().getDay();
     const map = {
@@ -218,7 +261,13 @@ export default function App() {
     };
     return map[jsDay] || "السبت";
   });
-  const [scheduleTime, setScheduleTime] = useState("17:00");
+  const [fromHour, setFromHour] = useState("05");
+  const [fromMinute, setFromMinute] = useState("00");
+  const [fromPeriod, setFromPeriod] = useState("م");
+  const [toHour, setToHour] = useState("05");
+  const [toMinute, setToMinute] = useState("30");
+  const [toPeriod, setToPeriod] = useState("م");
+
   const [scheduleStudentId, setScheduleStudentId] = useState("");
   const [scheduleLesson, setScheduleLesson] = useState("");
   const [scheduleZoom, setScheduleZoom] = useState("");
@@ -649,7 +698,7 @@ export default function App() {
     }
   };
 
-  // Teacher weekly schedule CRUD
+  // Teacher weekly schedule CRUD (12-hour range: from -> to)
   const handleAddScheduleLesson = (e, teacherId) => {
     e.preventDefault();
     if (!scheduleLesson.trim()) {
@@ -661,11 +710,19 @@ export default function App() {
     const zoomToUse =
       scheduleZoom.trim() || getStudentZoomLink(std) || tch?.zoomUrl?.trim() || "";
 
+    const rangeLabel = `من ${fromHour}:${fromMinute} ${fromPeriod} إلى ${toHour}:${toMinute} ${toPeriod}`;
+
     const newItem = {
       id: `sch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       teacherId,
       day: scheduleDay,
-      time: scheduleTime || "17:00",
+      fromHour,
+      fromMinute,
+      fromPeriod,
+      toHour,
+      toMinute,
+      toPeriod,
+      time: rangeLabel,
       studentId: scheduleStudentId || "",
       studentName: std?.name || "حلقة عامة",
       lesson: scheduleLesson.trim(),
@@ -678,7 +735,7 @@ export default function App() {
       schedules: [...prev.schedules, newItem],
     }));
     setScheduleLesson("");
-    showToast(`تم إضافة الدرس إلى يوم ${scheduleDay} في جدولك`, "success");
+    showToast(`تم إضافة الدرس (${rangeLabel}) إلى يوم ${scheduleDay}`, "success");
   };
 
   const handleDeleteScheduleLesson = (id) => {
@@ -1002,7 +1059,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Top Header (Emerald + Warm Gold + Ivory) */}
+      {/* Top Header */}
       <header className="bg-gradient-to-l from-[#0b342b] via-[#12463a] to-[#0a2c24] text-[#f9f5ec] shadow-md border-b border-amber-300/25 sticky top-0 z-30">
         <div className="h-1 w-full bg-gradient-to-l from-amber-300 via-amber-400 to-emerald-300" />
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4">
@@ -1453,7 +1510,7 @@ export default function App() {
                 </div>
 
                 {teacherTab === "schedule" ? (
-                  /* ================= TEACHER SCHEDULE TAB ================= */
+                  /* ================= TEACHER SCHEDULE TAB (12H: FROM -> TO) ================= */
                   <div className="space-y-6">
                     <form
                       onSubmit={(e) => handleAddScheduleLesson(e, loggedInTeacher.id)}
@@ -1461,10 +1518,10 @@ export default function App() {
                     >
                       <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
                         <Calendar className="w-5 h-5 text-[#12463a]" />
-                        <span>إضافة درس إلى جدول المعلم</span>
+                        <span>إضافة درس إلى جدول المعلم (نظام 12 ساعة)</span>
                       </h3>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block text-xs font-bold text-stone-700 mb-1">
                             اليوم
@@ -1480,18 +1537,6 @@ export default function App() {
                               </option>
                             ))}
                           </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-stone-700 mb-1">
-                            موعد الدرس
-                          </label>
-                          <input
-                            type="time"
-                            value={scheduleTime}
-                            onChange={(e) => setScheduleTime(e.target.value)}
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
                         </div>
 
                         <div>
@@ -1512,6 +1557,91 @@ export default function App() {
                                 </option>
                               ))}
                           </select>
+                        </div>
+                      </div>
+
+                      {/* From -> To in 12-hour format */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* From */}
+                        <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
+                          <label className="block text-xs font-extrabold text-[#12463a]">
+                            من الساعة (12 ساعة)
+                          </label>
+                          <div className="grid grid-cols-3 gap-2">
+                            <select
+                              value={fromHour}
+                              onChange={(e) => setFromHour(e.target.value)}
+                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                            >
+                              {HOURS_12.map((h) => (
+                                <option key={h} value={h}>
+                                  {h}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              value={fromMinute}
+                              onChange={(e) => setFromMinute(e.target.value)}
+                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                            >
+                              {MINUTES_LIST.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              value={fromPeriod}
+                              onChange={(e) => setFromPeriod(e.target.value)}
+                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-bold text-[#12463a]"
+                            >
+                              <option value="ص">ص</option>
+                              <option value="م">م</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* To */}
+                        <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
+                          <label className="block text-xs font-extrabold text-amber-900">
+                            إلى الساعة (12 ساعة)
+                          </label>
+                          <div className="grid grid-cols-3 gap-2">
+                            <select
+                              value={toHour}
+                              onChange={(e) => setToHour(e.target.value)}
+                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                            >
+                              {HOURS_12.map((h) => (
+                                <option key={h} value={h}>
+                                  {h}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              value={toMinute}
+                              onChange={(e) => setToMinute(e.target.value)}
+                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                            >
+                              {MINUTES_LIST.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              value={toPeriod}
+                              onChange={(e) => setToPeriod(e.target.value)}
+                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-bold text-amber-900"
+                            >
+                              <option value="ص">ص</option>
+                              <option value="م">م</option>
+                            </select>
+                          </div>
                         </div>
                       </div>
 
@@ -1602,9 +1732,9 @@ export default function App() {
                                     >
                                       <div className="space-y-1">
                                         <div className="flex flex-wrap items-center gap-2">
-                                          <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-mono font-bold text-[#12463a]">
+                                          <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-[#12463a]">
                                             <Clock className="w-3 h-3 text-amber-600" />
-                                            {item.time}
+                                            {format12hRange(item)}
                                           </span>
                                           <span className="text-sm font-bold text-stone-900">
                                             {item.lesson}
