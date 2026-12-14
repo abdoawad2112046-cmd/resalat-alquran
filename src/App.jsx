@@ -36,12 +36,23 @@ const SUPABASE_ANON_KEY =
 const ADMIN_PASSCODE = "Risaltelquran###21112007";
 const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v2";
 
+const DAYS_OF_WEEK = [
+  "السبت",
+  "الأحد",
+  "الإثنين",
+  "الثلاثاء",
+  "الأربعاء",
+  "الخميس",
+  "الجمعة",
+];
+
 const INITIAL_STATE = {
   teachers: [],
   students: [],
   sessions: [],
   records: [],
   notifications: [],
+  schedules: [],
 };
 
 function generateCode(prefix) {
@@ -57,6 +68,7 @@ function normalizeState(raw) {
     sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
     records: Array.isArray(raw.records) ? raw.records : [],
     notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
+    schedules: Array.isArray(raw.schedules) ? raw.schedules : [],
   };
 }
 
@@ -156,6 +168,7 @@ export default function App() {
 
   const [teacherCodeInput, setTeacherCodeInput] = useState("");
   const [loggedInTeacherId, setLoggedInTeacherId] = useState(null);
+  const [teacherTab, setTeacherTab] = useState("overview"); // "overview" | "schedule"
 
   const [authError, setAuthError] = useState("");
 
@@ -187,11 +200,44 @@ export default function App() {
   const [sessionAttendance, setSessionAttendance] = useState("present");
   const [sessionNotes, setSessionNotes] = useState("");
 
+  // Teacher weekly schedule form states
+  const [scheduleDay, setScheduleDay] = useState(() => {
+    const jsDay = new Date().getDay(); // 0=Sun .. 6=Sat
+    const map = {
+      6: "السبت",
+      0: "الأحد",
+      1: "الإثنين",
+      2: "الثلاثاء",
+      3: "الأربعاء",
+      4: "الخميس",
+      5: "الجمعة",
+    };
+    return map[jsDay] || "السبت";
+  });
+  const [scheduleTime, setScheduleTime] = useState("17:00");
+  const [scheduleStudentId, setScheduleStudentId] = useState("");
+  const [scheduleLesson, setScheduleLesson] = useState("");
+  const [scheduleZoom, setScheduleZoom] = useState("");
+
   // Active live session tracker
   const [liveSession, setLiveSession] = useState(null);
   const [nowTick, setNowTick] = useState(Date.now());
   const notifiedSessionIdsRef = useRef(new Set());
   const isFirstLoadRef = useRef(true);
+
+  const todayArabicName = useMemo(() => {
+    const jsDay = new Date().getDay();
+    const map = {
+      6: "السبت",
+      0: "الأحد",
+      1: "الإثنين",
+      2: "الثلاثاء",
+      3: "الأربعاء",
+      4: "الخميس",
+      5: "الجمعة",
+    };
+    return map[jsDay] || "السبت";
+  }, [nowTick]);
 
   const showToast = (message, type = "success") => {
     setToast({ id: Date.now(), message, type });
@@ -231,12 +277,14 @@ export default function App() {
             prev.teachers.length > 0 ||
             prev.students.length > 0 ||
             prev.sessions.length > 0 ||
-            prev.records.length > 0;
+            prev.records.length > 0 ||
+            prev.schedules.length > 0;
           const cloudEmpty =
             cloudData.teachers.length === 0 &&
             cloudData.students.length === 0 &&
             cloudData.sessions.length === 0 &&
-            cloudData.records.length === 0;
+            cloudData.records.length === 0 &&
+            cloudData.schedules.length === 0;
           if (hasLocalData && cloudEmpty) {
             saveCloudState(prev).catch(() => {});
             return prev;
@@ -451,6 +499,7 @@ export default function App() {
       students: prev.students.map((s) =>
         s.teacherId === id ? { ...s, teacherId: "" } : s
       ),
+      schedules: prev.schedules.filter((item) => item.teacherId !== id),
     }));
     if (expandedTeacherId === id) setExpandedTeacherId(null);
     if (editingTeacherId === id) resetTeacherForm();
@@ -541,6 +590,7 @@ export default function App() {
       students: prev.students.filter((s) => s.id !== id),
       sessions: prev.sessions.filter((sess) => sess.studentId !== id),
       records: prev.records.filter((r) => r.studentId !== id),
+      schedules: prev.schedules.filter((item) => item.studentId !== id),
     }));
     if (expandedStudentId === id) setExpandedStudentId(null);
     if (editingStudentId === id) resetStudentForm();
@@ -554,9 +604,13 @@ export default function App() {
     const found = state.teachers.find((t) => t.code.toUpperCase() === code);
     if (found) {
       setLoggedInTeacherId(found.id);
+      setTeacherTab("overview");
       setAuthError("");
       const firstStudent = state.students.find((s) => s.teacherId === found.id);
-      if (firstStudent) setSessionStudentId(firstStudent.id);
+      if (firstStudent) {
+        setSessionStudentId(firstStudent.id);
+        setScheduleStudentId(firstStudent.id);
+      }
       showToast(`أهلاً بك يا معلم ${found.name}`, "success");
     } else {
       setAuthError("كود المعلم غير موجود، تأكد من الكود أو أعد المحاولة.");
@@ -591,7 +645,47 @@ export default function App() {
     }
   };
 
-  // Start Zoom session (for Teacher or Student/Parent)
+  // Teacher weekly schedule CRUD
+  const handleAddScheduleLesson = (e, teacherId) => {
+    e.preventDefault();
+    if (!scheduleLesson.trim()) {
+      showToast("يرجى كتابة اسم الدرس أو الجزء/السورة", "warning");
+      return;
+    }
+    const tch = getTeacherById(teacherId);
+    const std = getStudentById(scheduleStudentId);
+    const zoomToUse =
+      scheduleZoom.trim() || getStudentZoomLink(std) || tch?.zoomUrl?.trim() || "";
+
+    const newItem = {
+      id: `sch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      teacherId,
+      day: scheduleDay,
+      time: scheduleTime || "17:00",
+      studentId: scheduleStudentId || "",
+      studentName: std?.name || "حلقة عامة",
+      lesson: scheduleLesson.trim(),
+      zoomUrl: zoomToUse,
+      createdAt: new Date().toISOString(),
+    };
+
+    setState((prev) => ({
+      ...prev,
+      schedules: [...prev.schedules, newItem],
+    }));
+    setScheduleLesson("");
+    showToast(`تم إضافة الدرس إلى يوم ${scheduleDay} في جدولك`, "success");
+  };
+
+  const handleDeleteScheduleLesson = (id) => {
+    setState((prev) => ({
+      ...prev,
+      schedules: prev.schedules.filter((item) => item.id !== id),
+    }));
+    showToast("تم حذف الدرس من الجدول", "info");
+  };
+
+  // Start Zoom session (for Teacher or Student)
   const startZoomSession = ({ actorRole, teacherId, studentId, zoomUrl }) => {
     const cleanUrl = (zoomUrl || "").trim();
     if (!cleanUrl) {
@@ -757,7 +851,6 @@ export default function App() {
       `📖 تقرير متابعة — منصة مركز رسالة القرآن التعليمية`,
       `• الطالب: ${student.name} (كود: ${student.code})`,
       `• المعلم: ${tch?.name || "غير محدد"}`,
-      `• رابط الزوم الثابت: ${getStudentZoomLink(student) || "غير مضاف"}`,
       `• إجمالي الحصص: ${stdRecords.length} | حضور: ${presentCount} | غياب: ${absentCount}`,
       `• إجمالي مدة الحصص: ${formatDuration(totalMins)}`,
       latest
@@ -836,7 +929,7 @@ export default function App() {
   return (
     <div
       dir="rtl"
-      className="min-h-screen bg-stone-100/90 text-stone-800 font-sans selection:bg-emerald-200 selection:text-emerald-950"
+      className="min-h-screen bg-gradient-to-br from-slate-50 via-stone-50 to-indigo-50/30 text-slate-800 font-sans selection:bg-indigo-200 selection:text-indigo-950"
     >
       {/* Toast Notification */}
       {toast && (
@@ -844,40 +937,41 @@ export default function App() {
           <div
             className={`flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium shadow-xl border backdrop-blur-md transition-all ${
               toast.type === "success"
-                ? "bg-emerald-950 text-emerald-50 border-emerald-800"
+                ? "bg-slate-900 text-white border-slate-700"
                 : toast.type === "warning"
                 ? "bg-amber-950 text-amber-50 border-amber-800"
                 : toast.type === "info"
-                ? "bg-slate-900 text-slate-50 border-slate-700"
-                : "bg-stone-900 text-white border-stone-700"
+                ? "bg-indigo-950 text-indigo-50 border-indigo-800"
+                : "bg-slate-900 text-white border-slate-700"
             }`}
           >
             {toast.type === "success" ? (
-              <CheckCircle2 className="w-5 h-5 text-emerald-300 shrink-0" />
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
             ) : toast.type === "warning" ? (
-              <AlertCircle className="w-5 h-5 text-amber-300 shrink-0" />
+              <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
             ) : (
-              <Bell className="w-5 h-5 text-sky-300 shrink-0" />
+              <Bell className="w-5 h-5 text-indigo-300 shrink-0" />
             )}
             <span className="leading-relaxed">{toast.message}</span>
           </div>
         </div>
       )}
 
-      {/* Top Header */}
-      <header className="bg-gradient-to-l from-emerald-950 via-emerald-900 to-teal-950 text-white shadow-lg border-b border-emerald-800/60">
+      {/* Modern Top Header */}
+      <header className="bg-white/95 backdrop-blur-md text-slate-900 shadow-sm border-b border-slate-200/80 sticky top-0 z-30">
+        <div className="h-1 w-full bg-gradient-to-l from-indigo-600 via-teal-500 to-amber-500" />
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             {/* Brand Title */}
             <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-300/30 flex items-center justify-center shadow-inner">
-                <BookOpen className="w-6 h-6 text-amber-300" />
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/20">
+                <BookOpen className="w-6 h-6" />
               </div>
               <div>
-                <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white">
+                <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900">
                   منصة مركز رسالة القرآن التعليمية
                 </h1>
-                <p className="text-xs text-emerald-200/90 mt-0.5">
+                <p className="text-xs text-slate-500 mt-0.5">
                   تحفيظ • تجويد • متابعة فورية (center@resalat-alquran.org)
                 </p>
               </div>
@@ -886,32 +980,32 @@ export default function App() {
             {/* Cloud Sync Status & Manual Sync */}
             <div className="flex flex-wrap items-center gap-2.5">
               <div
-                className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold border ${
+                className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-bold border ${
                   cloudStatus === "online"
-                    ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/40"
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200"
                     : cloudStatus === "saving"
-                    ? "bg-sky-500/20 text-sky-200 border-sky-400/40"
-                    : "bg-amber-500/20 text-amber-200 border-amber-400/40"
+                    ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                    : "bg-amber-50 text-amber-900 border-amber-200"
                 }`}
               >
                 {cloudStatus === "online" ? (
                   <>
-                    <Cloud className="w-4 h-4 text-emerald-300" />
+                    <Cloud className="w-4 h-4 text-emerald-600" />
                     <span>محفوظ أونلاين</span>
                   </>
                 ) : cloudStatus === "saving" ? (
                   <>
-                    <RefreshCw className="w-3.5 h-3.5 text-sky-300 animate-spin" />
+                    <RefreshCw className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
                     <span>جاري المزامنة...</span>
                   </>
                 ) : cloudStatus === "checking" ? (
                   <>
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
+                    <RefreshCw className="w-3.5 h-3.5 text-amber-600 animate-spin" />
                     <span>جاري التحقق من الاتصال...</span>
                   </>
                 ) : (
                   <>
-                    <HardDrive className="w-4 h-4 text-amber-300" />
+                    <HardDrive className="w-4 h-4 text-amber-600" />
                     <span>وضع محلي (تحقق من الاتصال)</span>
                   </>
                 )}
@@ -921,14 +1015,14 @@ export default function App() {
                 type="button"
                 onClick={() => syncFromCloud(false)}
                 title="تحديث البيانات من السحابة"
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 px-3.5 py-1.5 text-xs font-medium text-emerald-50 border border-white/15 transition"
+                className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 hover:bg-slate-200 active:scale-95 px-3.5 py-1.5 text-xs font-bold text-slate-700 border border-slate-200 transition"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>مزامنة</span>
               </button>
 
               {lastSyncTime && cloudStatus === "online" && (
-                <span className="hidden lg:inline text-[11px] text-emerald-200/75">
+                <span className="hidden lg:inline text-[11px] text-slate-400">
                   آخر مزامنة:{" "}
                   {lastSyncTime.toLocaleTimeString("ar-EG", {
                     hour: "2-digit",
@@ -959,8 +1053,8 @@ export default function App() {
                   }}
                   className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold whitespace-nowrap transition-all ${
                     isActive
-                      ? "bg-amber-400 text-emerald-950 shadow-md shadow-amber-950/20"
-                      : "bg-white/10 text-emerald-50 hover:bg-white/15 border border-white/10"
+                      ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
+                      : "bg-slate-100/90 text-slate-700 hover:bg-slate-200/80 border border-slate-200/70"
                   }`}
                 >
                   <Icon className="w-4 h-4" />
@@ -974,13 +1068,13 @@ export default function App() {
 
       {/* Active Live Zoom Session Banner */}
       {liveSession && (
-        <div className="bg-amber-50 border-b border-amber-300">
+        <div className="bg-indigo-50 border-b border-indigo-200">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="flex items-center gap-3">
-              <span className="inline-flex h-3 w-3 rounded-full bg-emerald-600 animate-ping" />
-              <div className="text-sm font-semibold text-amber-950">
+              <span className="inline-flex h-3 w-3 rounded-full bg-emerald-500 animate-ping" />
+              <div className="text-sm font-semibold text-indigo-950">
                 حصة زوم جارية الآن • المدة المنقضية:{" "}
-                <span className="font-bold text-emerald-800">
+                <span className="font-bold text-indigo-700">
                   {liveElapsedMinutes} دقيقة
                 </span>
               </div>
@@ -990,7 +1084,7 @@ export default function App() {
                 href={liveSession.zoomUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-2 text-xs font-bold transition"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-bold transition"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>فتح نافذة زوم</span>
@@ -1014,16 +1108,16 @@ export default function App() {
         {activeRole === "student" && (
           <section className="space-y-6">
             {!loggedInStudent ? (
-              <div className="max-w-xl mx-auto bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 sm:p-8">
+              <div className="max-w-xl mx-auto bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 sm:p-8">
                 <div className="flex items-center gap-3 mb-3">
-                  <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center">
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center">
                     <GraduationCap className="w-6 h-6" />
                   </div>
                   <div>
-                    <h2 className="text-lg font-bold text-stone-900">
+                    <h2 className="text-lg font-bold text-slate-900">
                       دخول الطالب بالكود
                     </h2>
-                    <p className="text-xs text-stone-500">
+                    <p className="text-xs text-slate-500">
                       أدخل الكود الخاص بك لعرض حصصك، رابط الزوم الثابت، وواجباتك.
                     </p>
                   </div>
@@ -1031,7 +1125,7 @@ export default function App() {
 
                 <form onSubmit={handleStudentCodeLogin} className="mt-5 space-y-4">
                   <div>
-                    <label className="block text-xs font-bold text-stone-700 mb-1.5">
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
                       كود الطالب
                     </label>
                     <input
@@ -1039,7 +1133,7 @@ export default function App() {
                       value={studentCodeInput}
                       onChange={(e) => setStudentCodeInput(e.target.value)}
                       placeholder="مثال: STD-12345"
-                      className="w-full rounded-xl border border-stone-300 bg-stone-50 focus:bg-white px-4 py-3 text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition"
+                      className="w-full rounded-xl border border-slate-300 bg-slate-50/70 focus:bg-white px-4 py-3 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
                     />
                   </div>
                   {authError && (
@@ -1049,7 +1143,7 @@ export default function App() {
                   )}
                   <button
                     type="submit"
-                    className="w-full rounded-xl bg-emerald-800 hover:bg-emerald-900 active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
+                    className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
                   >
                     دخول
                   </button>
@@ -1080,28 +1174,28 @@ export default function App() {
           </section>
         )}
 
-        {/* ================= PARENT VIEW ================= */}
+        {/* ================= PARENT VIEW (REPORTS ONLY - NO ZOOM BUTTON) ================= */}
         {activeRole === "parent" && (
           <section className="space-y-6">
             {!loggedInParentStudent ? (
-              <div className="max-w-xl mx-auto bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 sm:p-8">
+              <div className="max-w-xl mx-auto bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 sm:p-8">
                 <div className="flex items-center gap-3 mb-3">
-                  <div className="w-11 h-11 rounded-2xl bg-teal-100 text-teal-800 flex items-center justify-center">
+                  <div className="w-11 h-11 rounded-2xl bg-teal-50 text-teal-600 border border-teal-100 flex items-center justify-center">
                     <Users className="w-6 h-6" />
                   </div>
                   <div>
-                    <h2 className="text-lg font-bold text-stone-900">
-                      متابعة ولي الأمر
+                    <h2 className="text-lg font-bold text-slate-900">
+                      متابعة ولي الأمر (تقارير الطالب)
                     </h2>
-                    <p className="text-xs text-stone-500">
-                      أدخل كود ولي الأمر لمتابعة الحضور، الواجبات، رابط الزوم، ومشاركة التقرير.
+                    <p className="text-xs text-slate-500">
+                      أدخل كود ولي الأمر للاطلاع على تقارير الطالب، الحضور، الواجبات، وملاحظات المعلم.
                     </p>
                   </div>
                 </div>
 
                 <form onSubmit={handleParentCodeLogin} className="mt-5 space-y-4">
                   <div>
-                    <label className="block text-xs font-bold text-stone-700 mb-1.5">
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
                       كود ولي الأمر
                     </label>
                     <input
@@ -1109,7 +1203,7 @@ export default function App() {
                       value={parentCodeInput}
                       onChange={(e) => setParentCodeInput(e.target.value)}
                       placeholder="مثال: PRT-12345"
-                      className="w-full rounded-xl border border-stone-300 bg-stone-50 focus:bg-white px-4 py-3 text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition"
+                      className="w-full rounded-xl border border-slate-300 bg-slate-50/70 focus:bg-white px-4 py-3 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
                     />
                   </div>
                   {authError && (
@@ -1119,32 +1213,19 @@ export default function App() {
                   )}
                   <button
                     type="submit"
-                    className="w-full rounded-xl bg-emerald-800 hover:bg-emerald-900 active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
+                    className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
                   >
-                    عرض ملف المتابعة
+                    عرض تقارير الطالب
                   </button>
                 </form>
               </div>
             ) : (
-              <StudentPortalView
+              <ParentReportsView
                 student={loggedInParentStudent}
                 teacher={getTeacherById(loggedInParentStudent.teacherId)}
-                zoomUrl={getStudentZoomLink(loggedInParentStudent)}
                 records={state.records.filter(
                   (r) => r.studentId === loggedInParentStudent.id
                 )}
-                sessions={state.sessions.filter(
-                  (s) => s.studentId === loggedInParentStudent.id
-                )}
-                isParentView
-                onStartZoom={() =>
-                  startZoomSession({
-                    actorRole: "parent",
-                    teacherId: loggedInParentStudent.teacherId,
-                    studentId: loggedInParentStudent.id,
-                    zoomUrl: getStudentZoomLink(loggedInParentStudent),
-                  })
-                }
                 onShareReport={() => handleShareReport(loggedInParentStudent)}
                 onLogout={() => {
                   setLoggedInParentStudentId(null);
@@ -1159,24 +1240,24 @@ export default function App() {
         {activeRole === "teacher" && (
           <section className="space-y-6">
             {!loggedInTeacher ? (
-              <div className="max-w-xl mx-auto bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 sm:p-8">
+              <div className="max-w-xl mx-auto bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 sm:p-8">
                 <div className="flex items-center gap-3 mb-3">
-                  <div className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center">
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center">
                     <UserCheck className="w-6 h-6" />
                   </div>
                   <div>
-                    <h2 className="text-lg font-bold text-stone-900">
+                    <h2 className="text-lg font-bold text-slate-900">
                       دخول المعلم بالكود
                     </h2>
-                    <p className="text-xs text-stone-500">
-                      أدخل الكود الذي أرسلته لك الإدارة لعرض طلابك وإدارة الحلقات والتقارير.
+                    <p className="text-xs text-slate-500">
+                      أدخل الكود الذي أرسلته لك الإدارة لعرض طلابك، جدولك، وإدارة الحلقات والتقارير.
                     </p>
                   </div>
                 </div>
 
                 <form onSubmit={handleTeacherCodeLogin} className="mt-5 space-y-4">
                   <div>
-                    <label className="block text-xs font-bold text-stone-700 mb-1.5">
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
                       كود المعلم
                     </label>
                     <input
@@ -1184,7 +1265,7 @@ export default function App() {
                       value={teacherCodeInput}
                       onChange={(e) => setTeacherCodeInput(e.target.value)}
                       placeholder="مثال: TCH-81093"
-                      className="w-full rounded-xl border border-stone-300 bg-stone-50 focus:bg-white px-4 py-3 text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition"
+                      className="w-full rounded-xl border border-slate-300 bg-slate-50/70 focus:bg-white px-4 py-3 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
                     />
                   </div>
                   {authError && (
@@ -1194,7 +1275,7 @@ export default function App() {
                   )}
                   <button
                     type="submit"
-                    className="w-full rounded-xl bg-emerald-800 hover:bg-emerald-900 active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
+                    className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
                   >
                     دخول
                   </button>
@@ -1203,24 +1284,24 @@ export default function App() {
             ) : (
               <div className="space-y-6">
                 {/* Teacher Top Profile & Zoom Card */}
-                <div className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6">
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6">
                   <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 text-emerald-900 px-3 py-1 text-xs font-bold">
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 px-3 py-1 text-xs font-bold">
                           <UserCheck className="w-3.5 h-3.5" />
                           المعلم: {loggedInTeacher.name}
                         </span>
-                        <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 text-stone-700 px-3 py-1 text-xs font-mono font-semibold">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 text-slate-700 px-3 py-1 text-xs font-mono font-semibold">
                           {loggedInTeacher.code}
                         </span>
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-900 px-3 py-1 text-xs font-semibold">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 text-xs font-semibold">
                           {loggedInTeacher.specialty || "تحفيظ وتجويد"}
                         </span>
                       </div>
-                      <p className="text-xs text-stone-500 pt-1">
+                      <p className="text-xs text-slate-500 pt-1">
                         رابط الزوم الثابت:{" "}
-                        <span className="font-mono text-stone-700 break-all">
+                        <span className="font-mono text-slate-700 break-all">
                           {loggedInTeacher.zoomUrl || "غير مضاف حالياً"}
                         </span>
                       </p>
@@ -1237,7 +1318,7 @@ export default function App() {
                             zoomUrl: loggedInTeacher.zoomUrl,
                           })
                         }
-                        className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2.5 text-sm font-bold shadow-sm transition"
+                        className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 text-sm font-bold shadow-sm transition"
                       >
                         <Video className="w-4 h-4" />
                         <span>بدء الحصة</span>
@@ -1249,7 +1330,7 @@ export default function App() {
                           setLoggedInTeacherId(null);
                           setTeacherCodeInput("");
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2.5 text-xs font-bold transition"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 px-3.5 py-2.5 text-xs font-bold transition"
                       >
                         <LogOut className="w-4 h-4" />
                         <span>خروج</span>
@@ -1257,31 +1338,59 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Sub-navigation inside Teacher Portal */}
+                  <div className="mt-5 pt-4 border-t border-slate-100 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTeacherTab("overview")}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                        teacherTab === "overview"
+                          ? "bg-indigo-600 text-white shadow-sm"
+                          : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                      }`}
+                    >
+                      <Users className="w-4 h-4" />
+                      <span>الطلاب والحضور والتقارير</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTeacherTab("schedule")}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                        teacherTab === "schedule"
+                          ? "bg-indigo-600 text-white shadow-sm"
+                          : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                      }`}
+                    >
+                      <Calendar className="w-4 h-4" />
+                      <span>الجدول</span>
+                    </button>
+                  </div>
+
                   {/* Teacher Stats */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6 pt-5 border-t border-stone-100">
-                    <div className="rounded-2xl bg-emerald-50/70 border border-emerald-100 p-4">
-                      <div className="text-xs text-emerald-800 font-semibold">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5">
+                    <div className="rounded-2xl bg-indigo-50/60 border border-indigo-100 p-4">
+                      <div className="text-xs text-indigo-700 font-semibold">
                         إجمالي الساعات
                       </div>
-                      <div className="text-base font-bold text-emerald-950 mt-1">
+                      <div className="text-base font-bold text-slate-900 mt-1">
                         {formatDuration(getTeacherMinutesTotal(loggedInTeacher.id))}
                       </div>
                     </div>
-                    <div className="rounded-2xl bg-teal-50/70 border border-teal-100 p-4">
-                      <div className="text-xs text-teal-800 font-semibold">
+                    <div className="rounded-2xl bg-teal-50/60 border border-teal-100 p-4">
+                      <div className="text-xs text-teal-700 font-semibold">
                         ساعات هذا الشهر
                       </div>
-                      <div className="text-base font-bold text-teal-950 mt-1">
+                      <div className="text-base font-bold text-slate-900 mt-1">
                         {formatDuration(
                           getTeacherMinutesThisMonth(loggedInTeacher.id)
                         )}
                       </div>
                     </div>
-                    <div className="rounded-2xl bg-amber-50/70 border border-amber-100 p-4">
+                    <div className="rounded-2xl bg-amber-50/60 border border-amber-100 p-4">
                       <div className="text-xs text-amber-800 font-semibold">
                         الطلاب التابعون للمعلم
                       </div>
-                      <div className="text-base font-bold text-amber-950 mt-1">
+                      <div className="text-base font-bold text-slate-900 mt-1">
                         {
                           state.students.filter(
                             (s) => s.teacherId === loggedInTeacher.id
@@ -1293,239 +1402,449 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Teacher Students & Quick Zoom */}
-                <div className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6">
-                  <h3 className="text-base font-bold text-stone-900 mb-4 flex items-center gap-2">
-                    <Users className="w-5 h-5 text-emerald-700" />
-                    <span>الطلاب التابعون لك</span>
-                  </h3>
-
-                  {state.students.filter((s) => s.teacherId === loggedInTeacher.id)
-                    .length === 0 ? (
-                    <p className="text-sm text-stone-500 bg-stone-50 rounded-2xl p-4 border border-stone-200/70">
-                      لا يوجد طلاب مسجلون تحت حسابك حالياً.
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {state.students
-                        .filter((s) => s.teacherId === loggedInTeacher.id)
-                        .map((std) => {
-                          const zLink =
-                            getStudentZoomLink(std) || loggedInTeacher.zoomUrl;
-                          return (
-                            <div
-                              key={std.id}
-                              className="rounded-2xl border border-stone-200 bg-stone-50/60 p-4 flex flex-col justify-between gap-3"
-                            >
-                              <div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-bold text-stone-900">
-                                    {std.name}
-                                  </span>
-                                  <span className="text-xs font-mono bg-white border border-stone-200 rounded-lg px-2.5 py-1 text-stone-700">
-                                    {std.code}
-                                  </span>
-                                </div>
-                                <p className="text-xs text-stone-500 mt-1">
-                                  كود ولي الأمر:{" "}
-                                  <span className="font-mono font-semibold text-stone-700">
-                                    {std.parentCode || "—"}
-                                  </span>
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-2 pt-2 border-t border-stone-200/70">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    startZoomSession({
-                                      actorRole: "teacher",
-                                      teacherId: loggedInTeacher.id,
-                                      studentId: std.id,
-                                      zoomUrl: zLink,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-2 text-xs font-bold transition"
-                                >
-                                  <Video className="w-3.5 h-3.5" />
-                                  <span>بدء الحصة</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleShareReport(std)}
-                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-stone-100 border border-stone-300 text-stone-700 px-3 py-2 text-xs font-bold transition"
-                                >
-                                  <Share2 className="w-3.5 h-3.5" />
-                                  <span>مشاركة التقرير</span>
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Schedule Session & Log Attendance/Homework */}
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {/* Schedule Upcoming Session */}
-                  <form
-                    onSubmit={(e) => handleScheduleSession(e, loggedInTeacher.id)}
-                    className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 space-y-4"
-                  >
-                    <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-                      <Bell className="w-5 h-5 text-amber-600" />
-                      <span>جدولة حصة وتنبيه قبل 5 دقائق</span>
-                    </h3>
-
-                    <div>
-                      <label className="block text-xs font-bold text-stone-700 mb-1">
-                        اختر الطالب
-                      </label>
-                      <select
-                        value={sessionStudentId}
-                        onChange={(e) => setSessionStudentId(e.target.value)}
-                        className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm"
-                      >
-                        <option value="">حصة عامة / جميع طلابي</option>
-                        {state.students
-                          .filter((s) => s.teacherId === loggedInTeacher.id)
-                          .map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name} ({s.code})
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-stone-700 mb-1">
-                        موعد الحصة
-                      </label>
-                      <input
-                        type="datetime-local"
-                        value={sessionDateTime}
-                        onChange={(e) => setSessionDateTime(e.target.value)}
-                        className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="w-full rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 font-bold py-2.5 text-sm transition"
+                {teacherTab === "schedule" ? (
+                  /* ================= TEACHER SCHEDULE TAB ================= */
+                  <div className="space-y-6">
+                    <form
+                      onSubmit={(e) => handleAddScheduleLesson(e, loggedInTeacher.id)}
+                      className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-4"
                     >
-                      حفظ موعد الحصة
-                    </button>
-                  </form>
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <Calendar className="w-5 h-5 text-indigo-600" />
+                        <span>إضافة درس إلى جدول المعلم</span>
+                      </h3>
 
-                  {/* Log Attendance & Report */}
-                  <form
-                    onSubmit={(e) => handleAddRecord(e, loggedInTeacher.id)}
-                    className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 space-y-4"
-                  >
-                    <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-                      <FileText className="w-5 h-5 text-emerald-700" />
-                      <span>تسجيل حضور، مدة، وواجب الطالب</span>
-                    </h3>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
-                          الطالب
-                        </label>
-                        <select
-                          value={sessionStudentId}
-                          onChange={(e) => setSessionStudentId(e.target.value)}
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2.5 text-sm"
-                        >
-                          <option value="">اختر طالباً</option>
-                          {state.students
-                            .filter((s) => s.teacherId === loggedInTeacher.id)
-                            .map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            اليوم
+                          </label>
+                          <select
+                            value={scheduleDay}
+                            onChange={(e) => setScheduleDay(e.target.value)}
+                            className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          >
+                            {DAYS_OF_WEEK.map((d) => (
+                              <option key={d} value={d}>
+                                {d} {d === todayArabicName ? "(اليوم)" : ""}
                               </option>
                             ))}
-                        </select>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            موعد الدرس
+                          </label>
+                          <input
+                            type="time"
+                            value={scheduleTime}
+                            onChange={(e) => setScheduleTime(e.target.value)}
+                            className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            الطالب / الحلقة
+                          </label>
+                          <select
+                            value={scheduleStudentId}
+                            onChange={(e) => setScheduleStudentId(e.target.value)}
+                            className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          >
+                            <option value="">حلقة عامة / كل الطلاب</option>
+                            {state.students
+                              .filter((s) => s.teacherId === loggedInTeacher.id)
+                              .map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name} ({s.code})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
                       </div>
 
-                      <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
-                          الحضور
-                        </label>
-                        <select
-                          value={sessionAttendance}
-                          onChange={(e) => setSessionAttendance(e.target.value)}
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2.5 text-sm"
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            الدرس / السورة / الموضوع *
+                          </label>
+                          <input
+                            type="text"
+                            value={scheduleLesson}
+                            onChange={(e) => setScheduleLesson(e.target.value)}
+                            placeholder="مثال: سورة البقرة (1 - 15) • أحكام النون الساكنة"
+                            className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            رابط الزوم (اختياري - يأخذ رابط المعلم تلقائياً)
+                          </label>
+                          <input
+                            type="url"
+                            value={scheduleZoom}
+                            onChange={(e) => setScheduleZoom(e.target.value)}
+                            placeholder={loggedInTeacher.zoomUrl || "https://zoom.us/j/..."}
+                            className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 text-sm shadow-sm transition"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>إضافة للجدول</span>
+                      </button>
+                    </form>
+
+                    {/* Days & Lessons List (Day followed by its lessons) */}
+                    <div className="space-y-4">
+                      {DAYS_OF_WEEK.map((dayName) => {
+                        const dayLessons = state.schedules.filter(
+                          (item) =>
+                            item.teacherId === loggedInTeacher.id &&
+                            item.day === dayName
+                        );
+                        const isToday = dayName === todayArabicName;
+                        return (
+                          <div
+                            key={dayName}
+                            className={`bg-white rounded-3xl shadow-sm border p-5 space-y-3 ${
+                              isToday
+                                ? "border-indigo-400 ring-2 ring-indigo-100"
+                                : "border-slate-200/80"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                              <div className="flex items-center gap-2">
+                                <span className="text-base font-extrabold text-slate-900">
+                                  {dayName}
+                                </span>
+                                {isToday && (
+                                  <span className="rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-0.5 text-[11px] font-bold">
+                                    اليوم
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-xs font-semibold text-slate-500">
+                                {dayLessons.length} دروس
+                              </span>
+                            </div>
+
+                            {dayLessons.length === 0 ? (
+                              <p className="text-xs text-slate-400 py-1">
+                                لا توجد دروس مضافة في يوم {dayName}.
+                              </p>
+                            ) : (
+                              <div className="space-y-2.5">
+                                {dayLessons.map((item) => {
+                                  const zLink =
+                                    item.zoomUrl || loggedInTeacher.zoomUrl || "";
+                                  return (
+                                    <div
+                                      key={item.id}
+                                      className="rounded-2xl bg-slate-50/90 border border-slate-200/80 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                                    >
+                                      <div className="space-y-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-slate-200 px-2.5 py-0.5 text-xs font-mono font-bold text-indigo-700">
+                                            <Clock className="w-3 h-3 text-indigo-600" />
+                                            {item.time}
+                                          </span>
+                                          <span className="text-sm font-bold text-slate-900">
+                                            {item.lesson}
+                                          </span>
+                                        </div>
+                                        <div className="text-xs text-slate-600">
+                                          الطالب / الحلقة:{" "}
+                                          <span className="font-semibold text-slate-800">
+                                            {item.studentName || "حلقة عامة"}
+                                          </span>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center gap-2">
+                                        {zLink && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              startZoomSession({
+                                                actorRole: "teacher",
+                                                teacherId: loggedInTeacher.id,
+                                                studentId: item.studentId,
+                                                zoomUrl: zLink,
+                                              })
+                                            }
+                                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-bold transition"
+                                          >
+                                            <Video className="w-3.5 h-3.5" />
+                                            <span>بدء الحصة</span>
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleDeleteScheduleLesson(item.id)
+                                          }
+                                          className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold transition"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                          <span>حذف</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  /* ================= TEACHER OVERVIEW TAB ================= */
+                  <>
+                    {/* Teacher Students & Quick Zoom */}
+                    <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6">
+                      <h3 className="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
+                        <Users className="w-5 h-5 text-indigo-600" />
+                        <span>الطلاب التابعون لك</span>
+                      </h3>
+
+                      {state.students.filter((s) => s.teacherId === loggedInTeacher.id)
+                        .length === 0 ? (
+                        <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
+                          لا يوجد طلاب مسجلون تحت حسابك حالياً.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {state.students
+                            .filter((s) => s.teacherId === loggedInTeacher.id)
+                            .map((std) => {
+                              const zLink =
+                                getStudentZoomLink(std) || loggedInTeacher.zoomUrl;
+                              return (
+                                <div
+                                  key={std.id}
+                                  className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-3"
+                                >
+                                  <div>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-bold text-slate-900">
+                                        {std.name}
+                                      </span>
+                                      <span className="text-xs font-mono bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-slate-700">
+                                        {std.code}
+                                      </span>
+                                    </div>
+                                    <p className="text-xs text-slate-500 mt-1">
+                                      كود ولي الأمر:{" "}
+                                      <span className="font-mono font-semibold text-slate-700">
+                                        {std.parentCode || "—"}
+                                      </span>
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-2 pt-2 border-t border-slate-200/70">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        startZoomSession({
+                                          actorRole: "teacher",
+                                          teacherId: loggedInTeacher.id,
+                                          studentId: std.id,
+                                          zoomUrl: zLink,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 text-xs font-bold transition"
+                                    >
+                                      <Video className="w-3.5 h-3.5" />
+                                      <span>بدء الحصة</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleShareReport(std)}
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 px-3 py-2 text-xs font-bold transition"
+                                    >
+                                      <Share2 className="w-3.5 h-3.5" />
+                                      <span>مشاركة التقرير</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Schedule Session & Log Attendance/Homework */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      {/* Schedule Upcoming Session */}
+                      <form
+                        onSubmit={(e) => handleScheduleSession(e, loggedInTeacher.id)}
+                        className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-4"
+                      >
+                        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                          <Bell className="w-5 h-5 text-amber-500" />
+                          <span>جدولة حصة وتنبيه قبل 5 دقائق</span>
+                        </h3>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            اختر الطالب
+                          </label>
+                          <select
+                            value={sessionStudentId}
+                            onChange={(e) => setSessionStudentId(e.target.value)}
+                            className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          >
+                            <option value="">حصة عامة / جميع طلابي</option>
+                            {state.students
+                              .filter((s) => s.teacherId === loggedInTeacher.id)
+                              .map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name} ({s.code})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            موعد الحصة
+                          </label>
+                          <input
+                            type="datetime-local"
+                            value={sessionDateTime}
+                            onChange={(e) => setSessionDateTime(e.target.value)}
+                            className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          className="w-full rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold py-2.5 text-sm shadow-sm transition"
                         >
-                          <option value="present">حاضر</option>
-                          <option value="late">متأخر</option>
-                          <option value="absent">غائب</option>
-                        </select>
-                      </div>
+                          حفظ موعد الحصة
+                        </button>
+                      </form>
+
+                      {/* Log Attendance & Report */}
+                      <form
+                        onSubmit={(e) => handleAddRecord(e, loggedInTeacher.id)}
+                        className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-4"
+                      >
+                        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                          <FileText className="w-5 h-5 text-indigo-600" />
+                          <span>تسجيل حضور، مدة، وواجب الطالب</span>
+                        </h3>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">
+                              الطالب
+                            </label>
+                            <select
+                              value={sessionStudentId}
+                              onChange={(e) => setSessionStudentId(e.target.value)}
+                              className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm"
+                            >
+                              <option value="">اختر طالباً</option>
+                              {state.students
+                                .filter((s) => s.teacherId === loggedInTeacher.id)
+                                .map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.name}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">
+                              الحضور
+                            </label>
+                            <select
+                              value={sessionAttendance}
+                              onChange={(e) => setSessionAttendance(e.target.value)}
+                              className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm"
+                            >
+                              <option value="present">حاضر</option>
+                              <option value="late">متأخر</option>
+                              <option value="absent">غائب</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">
+                              مدة الحصة (بالدقائق)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={sessionDurationMins}
+                              onChange={(e) => setSessionDurationMins(e.target.value)}
+                              className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">
+                              موضوع الحصة / السورة
+                            </label>
+                            <input
+                              type="text"
+                              value={sessionTopic}
+                              onChange={(e) => setSessionTopic(e.target.value)}
+                              placeholder="مثال: سورة الملك (1 - 10)"
+                              className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            الواجب المطلوب
+                          </label>
+                          <input
+                            type="text"
+                            value={sessionHomework}
+                            onChange={(e) => setSessionHomework(e.target.value)}
+                            placeholder="مثال: حفظ الوجه الثاني + مراجعة"
+                            className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            ملاحظات للمتابعة
+                          </label>
+                          <input
+                            type="text"
+                            value={sessionNotes}
+                            onChange={(e) => setSessionNotes(e.target.value)}
+                            placeholder="ملاحظات التجويد أو الأداء..."
+                            className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 text-sm shadow-sm transition"
+                        >
+                          حفظ السجل والتقرير
+                        </button>
+                      </form>
                     </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
-                          مدة الحصة (بالدقائق)
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          value={sessionDurationMins}
-                          onChange={(e) => setSessionDurationMins(e.target.value)}
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2.5 text-sm"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
-                          موضوع الحصة / السورة
-                        </label>
-                        <input
-                          type="text"
-                          value={sessionTopic}
-                          onChange={(e) => setSessionTopic(e.target.value)}
-                          placeholder="مثال: سورة الملك (1 - 10)"
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3 py-2.5 text-sm"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-stone-700 mb-1">
-                        الواجب المطلوب
-                      </label>
-                      <input
-                        type="text"
-                        value={sessionHomework}
-                        onChange={(e) => setSessionHomework(e.target.value)}
-                        placeholder="مثال: حفظ الوجه الثاني + مراجعة"
-                        className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-stone-700 mb-1">
-                        ملاحظات للمتابعة
-                      </label>
-                      <input
-                        type="text"
-                        value={sessionNotes}
-                        onChange={(e) => setSessionNotes(e.target.value)}
-                        placeholder="ملاحظات التجويد أو الأداء..."
-                        className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="w-full rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold py-2.5 text-sm transition"
-                    >
-                      حفظ السجل والتقرير
-                    </button>
-                  </form>
-                </div>
+                  </>
+                )}
               </div>
             )}
           </section>
@@ -1535,16 +1854,16 @@ export default function App() {
         {activeRole === "admin" && (
           <section className="space-y-6">
             {!adminUnlocked ? (
-              <div className="max-w-md mx-auto bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 sm:p-8">
+              <div className="max-w-md mx-auto bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 sm:p-8">
                 <div className="flex items-center gap-3 mb-4">
-                  <div className="w-11 h-11 rounded-2xl bg-emerald-900 text-amber-300 flex items-center justify-center">
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
                     <KeyRound className="w-5 h-5" />
                   </div>
                   <div>
-                    <h2 className="text-lg font-bold text-stone-900">
+                    <h2 className="text-lg font-bold text-slate-900">
                       دخول الإدارة
                     </h2>
-                    <p className="text-xs text-stone-500">
+                    <p className="text-xs text-slate-500">
                       أدخل كلمة مرور الإدارة لإدارة المعلمين والطلاب والأكواد.
                     </p>
                   </div>
@@ -1552,7 +1871,7 @@ export default function App() {
 
                 <form onSubmit={handleAdminLogin} className="space-y-4">
                   <div>
-                    <label className="block text-xs font-bold text-stone-700 mb-1.5">
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
                       كلمة المرور
                     </label>
                     <input
@@ -1560,7 +1879,7 @@ export default function App() {
                       value={adminPassInput}
                       onChange={(e) => setAdminPassInput(e.target.value)}
                       placeholder="أدخل كلمة مرور الإدارة"
-                      className="w-full rounded-xl border border-stone-300 bg-stone-50 focus:bg-white px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      className="w-full rounded-xl border border-slate-300 bg-slate-50 focus:bg-white px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
                   {adminPassError && (
@@ -1570,7 +1889,7 @@ export default function App() {
                   )}
                   <button
                     type="submit"
-                    className="w-full rounded-xl bg-emerald-900 hover:bg-emerald-950 text-white font-bold py-3 text-sm transition"
+                    className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 text-sm shadow-sm transition"
                   >
                     دخول لوحة الإدارة
                   </button>
@@ -1579,29 +1898,29 @@ export default function App() {
             ) : (
               <div className="space-y-6">
                 {/* Admin Summary Bar */}
-                <div className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                   <div className="grid grid-cols-3 gap-3 sm:gap-5 flex-1">
-                    <div className="rounded-2xl bg-emerald-50 border border-emerald-100 p-3.5">
-                      <div className="text-xs text-emerald-700 font-semibold">
+                    <div className="rounded-2xl bg-indigo-50/70 border border-indigo-100 p-3.5">
+                      <div className="text-xs text-indigo-700 font-semibold">
                         المعلمون
                       </div>
-                      <div className="text-xl font-extrabold text-emerald-950 mt-0.5">
+                      <div className="text-xl font-extrabold text-slate-900 mt-0.5">
                         {state.teachers.length}
                       </div>
                     </div>
-                    <div className="rounded-2xl bg-teal-50 border border-teal-100 p-3.5">
+                    <div className="rounded-2xl bg-teal-50/70 border border-teal-100 p-3.5">
                       <div className="text-xs text-teal-700 font-semibold">
                         الطلاب
                       </div>
-                      <div className="text-xl font-extrabold text-teal-950 mt-0.5">
+                      <div className="text-xl font-extrabold text-slate-900 mt-0.5">
                         {state.students.length}
                       </div>
                     </div>
-                    <div className="rounded-2xl bg-amber-50 border border-amber-100 p-3.5">
+                    <div className="rounded-2xl bg-amber-50/70 border border-amber-100 p-3.5">
                       <div className="text-xs text-amber-800 font-semibold">
                         الحصص المسجلة
                       </div>
-                      <div className="text-xl font-extrabold text-amber-950 mt-0.5">
+                      <div className="text-xl font-extrabold text-slate-900 mt-0.5">
                         {state.records.length}
                       </div>
                     </div>
@@ -1609,19 +1928,19 @@ export default function App() {
 
                   <div className="flex items-center gap-2.5">
                     <div className="relative flex-1 md:w-64">
-                      <Search className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                      <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         value={adminSearch}
                         onChange={(e) => setAdminSearch(e.target.value)}
                         placeholder="بحث بالاسم أو الكود..."
-                        className="w-full rounded-xl border border-stone-300 bg-stone-50 pr-9 pl-3 py-2 text-xs font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        className="w-full rounded-xl border border-slate-300 bg-slate-50 pr-9 pl-3 py-2 text-xs font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => setAdminUnlocked(false)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2 text-xs font-bold transition"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 px-3.5 py-2 text-xs font-bold transition"
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       <span>قفل</span>
@@ -1634,11 +1953,11 @@ export default function App() {
                   {/* Teacher Form */}
                   <form
                     onSubmit={handleSaveTeacher}
-                    className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 space-y-4"
+                    className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-4"
                   >
                     <div className="flex items-center justify-between">
-                      <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-                        <UserCheck className="w-5 h-5 text-emerald-700" />
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <UserCheck className="w-5 h-5 text-indigo-600" />
                         <span>
                           {editingTeacherId ? "تعديل بيانات معلم" : "إضافة معلم جديد"}
                         </span>
@@ -1647,7 +1966,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={resetTeacherForm}
-                          className="text-xs font-bold text-stone-500 hover:text-stone-800"
+                          className="text-xs font-bold text-slate-500 hover:text-slate-800"
                         >
                           إلغاء التعديل
                         </button>
@@ -1656,7 +1975,7 @@ export default function App() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
                           اسم المعلم *
                         </label>
                         <input
@@ -1664,12 +1983,12 @@ export default function App() {
                           value={teacherName}
                           onChange={(e) => setTeacherName(e.target.value)}
                           placeholder="مثال: الشيخ أحمد محمود"
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
                           التخصص
                         </label>
                         <input
@@ -1677,14 +1996,14 @@ export default function App() {
                           value={teacherSpecialty}
                           onChange={(e) => setTeacherSpecialty(e.target.value)}
                           placeholder="تحفيظ وتجويد"
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
                           رقم الهاتف
                         </label>
                         <input
@@ -1692,12 +2011,12 @@ export default function App() {
                           value={teacherPhone}
                           onChange={(e) => setTeacherPhone(e.target.value)}
                           placeholder="01xxxxxxxxx"
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
                           رابط الزوم الثابت للمعلم
                         </label>
                         <input
@@ -1705,14 +2024,14 @@ export default function App() {
                           value={teacherZoom}
                           onChange={(e) => setTeacherZoom(e.target.value)}
                           placeholder="https://zoom.us/j/..."
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                     </div>
 
                     <button
                       type="submit"
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold py-2.5 text-sm transition"
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 text-sm shadow-sm transition"
                     >
                       <Plus className="w-4 h-4" />
                       <span>
@@ -1724,11 +2043,11 @@ export default function App() {
                   {/* Student Form (Name, Age, Teacher, Fixed Zoom) */}
                   <form
                     onSubmit={handleSaveStudent}
-                    className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 space-y-4"
+                    className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-4"
                   >
                     <div className="flex items-center justify-between">
-                      <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-                        <GraduationCap className="w-5 h-5 text-teal-700" />
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <GraduationCap className="w-5 h-5 text-teal-600" />
                         <span>
                           {editingStudentId ? "تعديل بيانات طالب" : "إضافة طالب جديد"}
                         </span>
@@ -1737,7 +2056,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={resetStudentForm}
-                          className="text-xs font-bold text-stone-500 hover:text-stone-800"
+                          className="text-xs font-bold text-slate-500 hover:text-slate-800"
                         >
                           إلغاء التعديل
                         </button>
@@ -1746,7 +2065,7 @@ export default function App() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
                           اسم الطالب *
                         </label>
                         <input
@@ -1754,12 +2073,12 @@ export default function App() {
                           value={studentName}
                           onChange={(e) => setStudentName(e.target.value)}
                           placeholder="مثال: يوسف محمد"
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
                           العمر
                         </label>
                         <input
@@ -1767,13 +2086,13 @@ export default function App() {
                           value={studentAge}
                           onChange={(e) => setStudentAge(e.target.value)}
                           placeholder="مثال: 10 سنوات"
-                          className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold text-stone-700 mb-1">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
                         المعلم المسؤول
                       </label>
                       <select
@@ -1782,7 +2101,7 @@ export default function App() {
                           setStudentTeacherId(e.target.value);
                           setStudentZoomCustom(false);
                         }}
-                        className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       >
                         <option value="">اختر المعلم</option>
                         {state.teachers.map((t) => (
@@ -1795,7 +2114,7 @@ export default function App() {
 
                     <div>
                       <div className="flex items-center justify-between mb-1">
-                        <label className="text-xs font-bold text-stone-700">
+                        <label className="text-xs font-bold text-slate-700">
                           رابط الزوم الثابت للطالب (يُربط تلقائياً برابط المعلم)
                         </label>
                         {studentTeacherId && (
@@ -1806,7 +2125,7 @@ export default function App() {
                               setStudentZoom(tch?.zoomUrl || "");
                               setStudentZoomCustom(false);
                             }}
-                            className="text-[11px] font-bold text-emerald-700 hover:underline"
+                            className="text-[11px] font-bold text-indigo-600 hover:underline"
                           >
                             مزامنة مع رابط المعلم
                           </button>
@@ -1820,13 +2139,13 @@ export default function App() {
                           setStudentZoomCustom(true);
                         }}
                         placeholder="يُضاف تلقائياً من رابط المعلم الثابت..."
-                        className="w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
 
                     <button
                       type="submit"
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-teal-800 hover:bg-teal-900 text-white font-bold py-2.5 text-sm transition"
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 text-sm shadow-sm transition"
                     >
                       <Plus className="w-4 h-4" />
                       <span>
@@ -1838,17 +2157,17 @@ export default function App() {
                   </form>
                 </div>
 
-                {/* Teachers Roster & Details */}
-                <div className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 space-y-4">
-                  <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-                    <Clock className="w-5 h-5 text-emerald-700" />
+                {/* Teachers Roster & Details (Hours right next to teacher name) */}
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-4">
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <Clock className="w-5 h-5 text-indigo-600" />
                     <span>
-                      المعلمون وساعات العمل (اضغط على اسم المعلم لعرض كل شيء يخصه)
+                      المعلمون وساعات العمل (اضغط على اسم المعلم لعرض التفاصيل)
                     </span>
                   </h3>
 
                   {filteredTeachers.length === 0 ? (
-                    <p className="text-sm text-stone-500 bg-stone-50 rounded-2xl p-4 border border-stone-200/70">
+                    <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
                       لا يوجد معلمون مطابقون للبحث حالياً.
                     </p>
                   ) : (
@@ -1858,10 +2177,11 @@ export default function App() {
                         const assignedStudents = state.students.filter(
                           (s) => s.teacherId === tch.id
                         );
+                        const totalMins = getTeacherMinutesTotal(tch.id);
                         return (
                           <div
                             key={tch.id}
-                            className="rounded-2xl border border-stone-200 bg-stone-50/50 overflow-hidden"
+                            className="rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden"
                           >
                             <div className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                               <button
@@ -1871,24 +2191,27 @@ export default function App() {
                                 }
                                 className="flex items-center gap-3 text-right flex-1"
                               >
-                                <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold shrink-0">
+                                <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold shrink-0">
                                   {tch.name?.charAt(0) || "م"}
                                 </div>
-                                <div>
-                                  <div className="font-bold text-stone-900 flex items-center gap-2">
-                                    <span>{tch.name}</span>
+                                <div className="space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-bold text-slate-900">
+                                      {tch.name}
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-white border border-indigo-200 px-2.5 py-0.5 text-xs font-bold text-indigo-700">
+                                      <Clock className="w-3 h-3 text-indigo-600" />
+                                      {(totalMins / 60).toFixed(1)} ساعة ({totalMins} د)
+                                    </span>
                                     {isExpanded ? (
-                                      <ChevronUp className="w-4 h-4 text-stone-400" />
+                                      <ChevronUp className="w-4 h-4 text-slate-400" />
                                     ) : (
-                                      <ChevronDown className="w-4 h-4 text-stone-400" />
+                                      <ChevronDown className="w-4 h-4 text-slate-400" />
                                     )}
                                   </div>
-                                  <div className="text-xs text-stone-500 mt-0.5">
-                                    الساعات:{" "}
-                                    <span className="font-semibold text-stone-700">
-                                      {formatDuration(getTeacherMinutesTotal(tch.id))}
-                                    </span>{" "}
-                                    • الطلاب: {assignedStudents.length}
+                                  <div className="text-xs text-slate-500">
+                                    الطلاب: {assignedStudents.length} • التخصص:{" "}
+                                    {tch.specialty || "تحفيظ وتجويد"}
                                   </div>
                                 </div>
                               </button>
@@ -1897,19 +2220,19 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => copyToClipboard(tch.code)}
-                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-stone-100 border border-stone-300 px-3 py-1.5 text-xs font-mono font-bold text-stone-800"
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 px-3 py-1.5 text-xs font-mono font-bold text-slate-800"
                                 >
                                   {copiedCode === tch.code ? (
                                     <Check className="w-3.5 h-3.5 text-emerald-600" />
                                   ) : (
-                                    <Copy className="w-3.5 h-3.5 text-stone-500" />
+                                    <Copy className="w-3.5 h-3.5 text-slate-500" />
                                   )}
                                   <span>{tch.code}</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleEditTeacher(tch)}
-                                  className="inline-flex items-center gap-1 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-1.5 text-xs font-bold"
+                                  className="inline-flex items-center gap-1 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-3 py-1.5 text-xs font-bold"
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
                                   <span>تعديل</span>
@@ -1917,7 +2240,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteTeacher(tch.id)}
-                                  className="inline-flex items-center gap-1 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 px-3 py-1.5 text-xs font-bold"
+                                  className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                   <span>حذف</span>
@@ -1926,25 +2249,25 @@ export default function App() {
                             </div>
 
                             {isExpanded && (
-                              <div className="px-4 pb-4 pt-2 border-t border-stone-200/80 bg-white space-y-3 text-xs">
+                              <div className="px-4 pb-4 pt-2 border-t border-slate-200/80 bg-white space-y-3 text-xs">
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                  <div className="rounded-xl bg-stone-50 p-3 border border-stone-200/70">
-                                    <div className="text-stone-500">إجمالي الساعات</div>
-                                    <div className="font-bold text-stone-900 mt-1">
-                                      {formatDuration(getTeacherMinutesTotal(tch.id))}
+                                  <div className="rounded-xl bg-slate-50 p-3 border border-slate-200/70">
+                                    <div className="text-slate-500">إجمالي الساعات</div>
+                                    <div className="font-bold text-slate-900 mt-1">
+                                      {formatDuration(totalMins)}
                                     </div>
                                   </div>
-                                  <div className="rounded-xl bg-stone-50 p-3 border border-stone-200/70">
-                                    <div className="text-stone-500">ساعات هذا الشهر</div>
-                                    <div className="font-bold text-stone-900 mt-1">
+                                  <div className="rounded-xl bg-slate-50 p-3 border border-slate-200/70">
+                                    <div className="text-slate-500">ساعات هذا الشهر</div>
+                                    <div className="font-bold text-slate-900 mt-1">
                                       {formatDuration(
                                         getTeacherMinutesThisMonth(tch.id)
                                       )}
                                     </div>
                                   </div>
-                                  <div className="rounded-xl bg-stone-50 p-3 border border-stone-200/70">
-                                    <div className="text-stone-500">رابط زوم الثابت</div>
-                                    <div className="font-mono text-emerald-800 break-all mt-1">
+                                  <div className="rounded-xl bg-slate-50 p-3 border border-slate-200/70">
+                                    <div className="text-slate-500">رابط زوم الثابت</div>
+                                    <div className="font-mono text-indigo-700 break-all mt-1">
                                       {tch.zoomUrl || "غير محدد"}
                                     </div>
                                   </div>
@@ -1959,16 +2282,16 @@ export default function App() {
                 </div>
 
                 {/* Students Roster & Details */}
-                <div className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 space-y-4">
-                  <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-                    <GraduationCap className="w-5 h-5 text-teal-700" />
+                <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-4">
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <GraduationCap className="w-5 h-5 text-teal-600" />
                     <span>
-                      الطلاب (اضغط على اسم الطالب لعرض كل شيء يخصه)
+                      الطلاب (اضغط على اسم الطالب لعرض التفاصيل)
                     </span>
                   </h3>
 
                   {filteredStudents.length === 0 ? (
-                    <p className="text-sm text-stone-500 bg-stone-50 rounded-2xl p-4 border border-stone-200/70">
+                    <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
                       لا يوجد طلاب مطابقون للبحث حالياً.
                     </p>
                   ) : (
@@ -1980,7 +2303,7 @@ export default function App() {
                         return (
                           <div
                             key={std.id}
-                            className="rounded-2xl border border-stone-200 bg-stone-50/50 overflow-hidden"
+                            className="rounded-2xl border border-slate-200 bg-slate-50/60 overflow-hidden"
                           >
                             <div className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                               <button
@@ -1990,22 +2313,22 @@ export default function App() {
                                 }
                                 className="flex items-center gap-3 text-right flex-1"
                               >
-                                <div className="w-10 h-10 rounded-xl bg-teal-100 text-teal-800 flex items-center justify-center font-bold shrink-0">
+                                <div className="w-10 h-10 rounded-xl bg-teal-100 text-teal-700 flex items-center justify-center font-bold shrink-0">
                                   {std.name?.charAt(0) || "ط"}
                                 </div>
                                 <div>
-                                  <div className="font-bold text-stone-900 flex items-center gap-2">
+                                  <div className="font-bold text-slate-900 flex items-center gap-2">
                                     <span>{std.name}</span>
                                     {isExpanded ? (
-                                      <ChevronUp className="w-4 h-4 text-stone-400" />
+                                      <ChevronUp className="w-4 h-4 text-slate-400" />
                                     ) : (
-                                      <ChevronDown className="w-4 h-4 text-stone-400" />
+                                      <ChevronDown className="w-4 h-4 text-slate-400" />
                                     )}
                                   </div>
-                                  <div className="text-xs text-stone-500 mt-0.5">
+                                  <div className="text-xs text-slate-500 mt-0.5">
                                     {std.age ? `العمر: ${std.age} • ` : ""}
                                     المعلم:{" "}
-                                    <span className="font-semibold text-stone-700">
+                                    <span className="font-semibold text-slate-700">
                                       {tch?.name || "غير محدد"}
                                     </span>{" "}
                                     • الزوم:{" "}
@@ -2020,7 +2343,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => copyToClipboard(std.code)}
-                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-stone-100 border border-stone-300 px-3 py-1.5 text-xs font-mono font-bold text-stone-800"
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 px-3 py-1.5 text-xs font-mono font-bold text-slate-800"
                                 >
                                   <span>طالب: {std.code}</span>
                                 </button>
@@ -2028,7 +2351,7 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => copyToClipboard(std.parentCode)}
-                                    className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-stone-100 border border-stone-300 px-3 py-1.5 text-xs font-mono font-bold text-stone-700"
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 px-3 py-1.5 text-xs font-mono font-bold text-slate-700"
                                   >
                                     <span>ولي أمر: {std.parentCode}</span>
                                   </button>
@@ -2036,7 +2359,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => handleEditStudent(std)}
-                                  className="inline-flex items-center gap-1 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-1.5 text-xs font-bold"
+                                  className="inline-flex items-center gap-1 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-3 py-1.5 text-xs font-bold"
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
                                   <span>تعديل</span>
@@ -2044,7 +2367,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteStudent(std.id)}
-                                  className="inline-flex items-center gap-1 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 px-3 py-1.5 text-xs font-bold"
+                                  className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                   <span>حذف</span>
@@ -2053,12 +2376,12 @@ export default function App() {
                             </div>
 
                             {isExpanded && (
-                              <div className="px-4 pb-4 pt-2 border-t border-stone-200/80 bg-white text-xs space-y-2">
+                              <div className="px-4 pb-4 pt-2 border-t border-slate-200/80 bg-white text-xs space-y-2">
                                 <div>
-                                  <span className="text-stone-500">
+                                  <span className="text-slate-500">
                                     رابط الزوم الثابت للطالب:
                                   </span>{" "}
-                                  <span className="font-mono text-emerald-800 break-all">
+                                  <span className="font-mono text-indigo-700 break-all">
                                     {zLink || "غير محدد"}
                                   </span>
                                 </div>
@@ -2079,14 +2402,10 @@ export default function App() {
   );
 }
 
-function StudentPortalView({
+function ParentReportsView({
   student,
   teacher,
-  zoomUrl,
   records,
-  sessions,
-  isParentView = false,
-  onStartZoom,
   onShareReport,
   onLogout,
 }) {
@@ -2099,46 +2418,33 @@ function StudentPortalView({
 
   return (
     <div className="space-y-6">
-      {/* Student / Parent Header Card with Fixed Zoom Button */}
-      <div className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6">
+      <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 text-emerald-900 px-3 py-1 text-xs font-bold">
-                <GraduationCap className="w-3.5 h-3.5" />
-                {isParentView ? `ملف الطالب: ${student.name}` : `الطالب: ${student.name}`}
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 px-3 py-1 text-xs font-bold">
+                <FileText className="w-3.5 h-3.5" />
+                تقارير الطالب: {student.name}
               </span>
-              <span className="inline-flex items-center rounded-full bg-stone-100 text-stone-700 px-3 py-1 text-xs font-mono font-semibold">
+              <span className="inline-flex items-center rounded-full bg-slate-100 text-slate-700 px-3 py-1 text-xs font-mono font-semibold">
                 {student.code}
               </span>
               {teacher && (
-                <span className="inline-flex items-center rounded-full bg-amber-100 text-amber-900 px-3 py-1 text-xs font-semibold">
+                <span className="inline-flex items-center rounded-full bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 text-xs font-semibold">
                   المعلم: {teacher.name}
                 </span>
               )}
             </div>
-            <p className="text-xs text-stone-500">
-              رابط الزوم الثابت للحصة:{" "}
-              <span className="font-mono text-emerald-800 break-all">
-                {zoomUrl || "لم يتم إضافته بعد"}
-              </span>
+            <p className="text-xs text-slate-500">
+              قسم متابعة وتقارير الحضور والواجبات والملاحظات الخاصة بالطالب.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={onStartZoom}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2.5 text-sm font-bold shadow-sm transition"
-            >
-              <Video className="w-4 h-4" />
-              <span>بدء الحصة</span>
-            </button>
-
-            <button
-              type="button"
               onClick={onShareReport}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 px-3.5 py-2.5 text-xs font-bold transition"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 text-xs font-bold shadow-sm transition"
             >
               <Share2 className="w-4 h-4" />
               <span>مشاركة التقرير</span>
@@ -2147,7 +2453,7 @@ function StudentPortalView({
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2.5 text-xs font-bold transition"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 px-3.5 py-2.5 text-xs font-bold transition"
             >
               <LogOut className="w-4 h-4" />
               <span>خروج</span>
@@ -2156,87 +2462,50 @@ function StudentPortalView({
         </div>
 
         {/* Summary Stats */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6 pt-5 border-t border-stone-100">
-          <div className="rounded-2xl bg-emerald-50/70 border border-emerald-100 p-4">
-            <div className="text-xs text-emerald-800 font-semibold">
-              أيام الحضور
-            </div>
-            <div className="text-lg font-extrabold text-emerald-950 mt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6 pt-5 border-t border-slate-100">
+          <div className="rounded-2xl bg-emerald-50/60 border border-emerald-100 p-4">
+            <div className="text-xs text-emerald-700 font-semibold">أيام الحضور</div>
+            <div className="text-lg font-extrabold text-slate-900 mt-1">
               {presentCount} حصة
             </div>
           </div>
-          <div className="rounded-2xl bg-rose-50/70 border border-rose-100 p-4">
-            <div className="text-xs text-rose-800 font-semibold">أيام الغياب</div>
-            <div className="text-lg font-extrabold text-rose-950 mt-1">
+          <div className="rounded-2xl bg-rose-50/60 border border-rose-100 p-4">
+            <div className="text-xs text-rose-700 font-semibold">أيام الغياب</div>
+            <div className="text-lg font-extrabold text-slate-900 mt-1">
               {absentCount} حصة
             </div>
           </div>
-          <div className="rounded-2xl bg-amber-50/70 border border-amber-100 p-4">
-            <div className="text-xs text-amber-800 font-semibold">
+          <div className="rounded-2xl bg-indigo-50/60 border border-indigo-100 p-4">
+            <div className="text-xs text-indigo-700 font-semibold">
               إجمالي مدة الحصص
             </div>
-            <div className="text-lg font-extrabold text-amber-950 mt-1">
+            <div className="text-lg font-extrabold text-slate-900 mt-1">
               {formatDuration(totalMins)}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Upcoming Sessions */}
-      {sessions.length > 0 && (
-        <div className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 space-y-3">
-          <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-            <Calendar className="w-5 h-5 text-amber-600" />
-            <span>الحصص المجدولة</span>
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {sessions.map((sess) => (
-              <div
-                key={sess.id}
-                className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 flex items-center justify-between gap-3"
-              >
-                <div className="text-xs space-y-1">
-                  <div className="font-bold text-stone-900">
-                    {formatDateTimeDisplay(sess.scheduledAt)}
-                  </div>
-                  <div className="text-stone-500">
-                    تنبيه تلقائي قبل الموعد بـ 5 دقائق
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onStartZoom}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-2 text-xs font-bold shrink-0"
-                >
-                  <Video className="w-3.5 h-3.5" />
-                  <span>بدء الحصة</span>
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Records, Homework & Notes */}
-      <div className="bg-white rounded-3xl shadow-sm border border-stone-200/90 p-6 space-y-4">
-        <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-          <FileText className="w-5 h-5 text-emerald-700" />
-          <span>سجل الحصص والواجبات والتقارير</span>
+      {/* Student Reports, Homework & Notes */}
+      <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-4">
+        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+          <FileText className="w-5 h-5 text-indigo-600" />
+          <span>تقارير الحصص والواجبات والملاحظات</span>
         </h3>
 
         {records.length === 0 ? (
-          <p className="text-sm text-stone-500 bg-stone-50 rounded-2xl p-4 border border-stone-200/70">
-            لا توجد تقارير حصص مسجلة حتى الآن.
+          <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
+            لا توجد تقارير مسجلة للطالب حتى الآن.
           </p>
         ) : (
           <div className="space-y-3">
             {records.map((rec) => (
               <div
                 key={rec.id}
-                className="rounded-2xl border border-stone-200 bg-stone-50/50 p-4 space-y-2"
+                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-sm text-stone-900">
+                  <span className="font-bold text-sm text-slate-900">
                     {rec.topic || "حصة متابعة"}
                   </span>
                   <span
@@ -2255,18 +2524,216 @@ function StudentPortalView({
                       : "غائب"}
                   </span>
                 </div>
-                <div className="text-xs text-stone-500">
+                <div className="text-xs text-slate-500">
                   التاريخ: {formatDateTimeDisplay(rec.date)} • المدة:{" "}
                   {formatDuration(rec.durationMins)}
                 </div>
                 {rec.homework && (
-                  <div className="text-xs text-stone-800 bg-white rounded-xl p-2.5 border border-stone-200/70">
-                    <span className="font-bold text-emerald-900">الواجب: </span>
+                  <div className="text-xs text-slate-800 bg-white rounded-xl p-2.5 border border-slate-200/70">
+                    <span className="font-bold text-indigo-900">الواجب: </span>
                     {rec.homework}
                   </div>
                 )}
                 {rec.notes && (
-                  <div className="text-xs text-stone-600">
+                  <div className="text-xs text-slate-600">
+                    <span className="font-semibold">ملاحظات المعلم: </span>
+                    {rec.notes}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function StudentPortalView({
+  student,
+  teacher,
+  zoomUrl,
+  records,
+  sessions,
+  onStartZoom,
+  onShareReport,
+  onLogout,
+}) {
+  const presentCount = records.filter((r) => r.attendance === "present").length;
+  const absentCount = records.filter((r) => r.attendance === "absent").length;
+  const totalMins = records.reduce(
+    (sum, r) => sum + (Number(r.durationMins) || 0),
+    0
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Student Header Card with Fixed Zoom Button */}
+      <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 px-3 py-1 text-xs font-bold">
+                <GraduationCap className="w-3.5 h-3.5" />
+                الطالب: {student.name}
+              </span>
+              <span className="inline-flex items-center rounded-full bg-slate-100 text-slate-700 px-3 py-1 text-xs font-mono font-semibold">
+                {student.code}
+              </span>
+              {teacher && (
+                <span className="inline-flex items-center rounded-full bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 text-xs font-semibold">
+                  المعلم: {teacher.name}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500">
+              رابط الزوم الثابت للحصة:{" "}
+              <span className="font-mono text-indigo-700 break-all">
+                {zoomUrl || "لم يتم إضافته بعد"}
+              </span>
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onStartZoom}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 text-sm font-bold shadow-sm transition"
+            >
+              <Video className="w-4 h-4" />
+              <span>بدء الحصة</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onShareReport}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 px-3.5 py-2.5 text-xs font-bold transition"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>مشاركة التقرير</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 px-3.5 py-2.5 text-xs font-bold transition"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>خروج</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Stats */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6 pt-5 border-t border-slate-100">
+          <div className="rounded-2xl bg-emerald-50/60 border border-emerald-100 p-4">
+            <div className="text-xs text-emerald-700 font-semibold">أيام الحضور</div>
+            <div className="text-lg font-extrabold text-slate-900 mt-1">
+              {presentCount} حصة
+            </div>
+          </div>
+          <div className="rounded-2xl bg-rose-50/60 border border-rose-100 p-4">
+            <div className="text-xs text-rose-700 font-semibold">أيام الغياب</div>
+            <div className="text-lg font-extrabold text-slate-900 mt-1">
+              {absentCount} حصة
+            </div>
+          </div>
+          <div className="rounded-2xl bg-indigo-50/60 border border-indigo-100 p-4">
+            <div className="text-xs text-indigo-700 font-semibold">
+              إجمالي مدة الحصص
+            </div>
+            <div className="text-lg font-extrabold text-slate-900 mt-1">
+              {formatDuration(totalMins)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Upcoming Sessions */}
+      {sessions.length > 0 && (
+        <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-3">
+          <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+            <Calendar className="w-5 h-5 text-indigo-600" />
+            <span>الحصص المجدولة</span>
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {sessions.map((sess) => (
+              <div
+                key={sess.id}
+                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex items-center justify-between gap-3"
+              >
+                <div className="text-xs space-y-1">
+                  <div className="font-bold text-slate-900">
+                    {formatDateTimeDisplay(sess.scheduledAt)}
+                  </div>
+                  <div className="text-slate-500">
+                    تنبيه تلقائي قبل الموعد بـ 5 دقائق
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onStartZoom}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 text-xs font-bold shrink-0"
+                >
+                  <Video className="w-3.5 h-3.5" />
+                  <span>بدء الحصة</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Records, Homework & Notes */}
+      <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 space-y-4">
+        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+          <FileText className="w-5 h-5 text-indigo-600" />
+          <span>سجل الحصص والواجبات والتقارير</span>
+        </h3>
+
+        {records.length === 0 ? (
+          <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
+            لا توجد تقارير حصص مسجلة حتى الآن.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {records.map((rec) => (
+              <div
+                key={rec.id}
+                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-sm text-slate-900">
+                    {rec.topic || "حصة متابعة"}
+                  </span>
+                  <span
+                    className={`rounded-full px-3 py-0.5 text-xs font-bold ${
+                      rec.attendance === "present"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : rec.attendance === "late"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-rose-100 text-rose-800"
+                    }`}
+                  >
+                    {rec.attendance === "present"
+                      ? "حاضر"
+                      : rec.attendance === "late"
+                      ? "متأخر"
+                      : "غائب"}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500">
+                  التاريخ: {formatDateTimeDisplay(rec.date)} • المدة:{" "}
+                  {formatDuration(rec.durationMins)}
+                </div>
+                {rec.homework && (
+                  <div className="text-xs text-slate-800 bg-white rounded-xl p-2.5 border border-slate-200/70">
+                    <span className="font-bold text-indigo-900">الواجب: </span>
+                    {rec.homework}
+                  </div>
+                )}
+                {rec.notes && (
+                  <div className="text-xs text-slate-600">
                     <span className="font-semibold">ملاحظات: </span>
                     {rec.notes}
                   </div>
