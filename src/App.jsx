@@ -31,6 +31,9 @@ import {
   ArrowLeft,
   Save,
   X,
+  MessageSquare,
+  Send,
+  Archive,
 } from "lucide-react";
 
 const SUPABASE_URL = "https://lemwhzaewqrlzlhnamxc.supabase.co";
@@ -38,7 +41,7 @@ const SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxlbXdoemFld3FybHpsaG5hbXhjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxOTM5NjUsImV4cCI6MjExMjc2OTk2NX0.IuVZGdOoWv9tMgnyKidMEai7PWJO_KIdDVwOmPQjyM4";
 
 const ADMIN_PASSCODE = "Risaltelquran###21112007";
-const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v2";
+const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v3";
 
 const DAYS_OF_WEEK = [
   "السبت",
@@ -87,6 +90,8 @@ const INITIAL_STATE = {
   records: [],
   notifications: [],
   schedules: [],
+  messages: [],
+  monthlyArchives: [],
 };
 
 function generateCode(prefix) {
@@ -103,7 +108,53 @@ function normalizeState(raw) {
     records: Array.isArray(raw.records) ? raw.records : [],
     notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
     schedules: Array.isArray(raw.schedules) ? raw.schedules : [],
+    messages: Array.isArray(raw.messages) ? raw.messages : [],
+    monthlyArchives: Array.isArray(raw.monthlyArchives)
+      ? raw.monthlyArchives
+      : [],
   };
+}
+
+function getMonthKeyFromDate(dateInput) {
+  const d = new Date(dateInput || Date.now());
+  if (Number.isNaN(d.getTime())) return "2026-12";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  return `${y}-${m}`;
+}
+
+function formatMonthKeyArabic(monthKey) {
+  if (!monthKey || !monthKey.includes("-")) return monthKey || "";
+  const [y, m] = monthKey.split("-");
+  const names = {
+    "01": "يناير",
+    "02": "فبراير",
+    "03": "مارس",
+    "04": "أبريل",
+    "05": "مايو",
+    "06": "يونيو",
+    "07": "يوليو",
+    "08": "أغسطس",
+    "09": "سبتمبر",
+    "10": "أكتوبر",
+    "11": "نوفمبر",
+    "12": "ديسمبر",
+  };
+  return `${names[m] || m} ${y}`;
+}
+
+function getNextMonthGraceDeadline(monthKey) {
+  if (!monthKey || !monthKey.includes("-")) return null;
+  const [yStr, mStr] = monthKey.split("-");
+  let year = Number(yStr);
+  let month = Number(mStr); // 1-12
+  month += 1;
+  if (month > 12) {
+    month = 1;
+    year += 1;
+  }
+  // Grace period ends after day 6 of the following month (at start of day 7)
+  return new Date(year, month - 1, 7, 0, 0, 0, 0);
 }
 
 function formatDuration(minutes) {
@@ -217,9 +268,16 @@ export default function App() {
 
   const [teacherCodeInput, setTeacherCodeInput] = useState("");
   const [loggedInTeacherId, setLoggedInTeacherId] = useState(null);
-  const [teacherTab, setTeacherTab] = useState("overview"); // "overview" | "schedule"
+  const [teacherTab, setTeacherTab] = useState("overview"); // "overview" | "schedule" | "chat"
 
   const [authError, setAuthError] = useState("");
+
+  // Chat states
+  const [teacherChatStudentId, setTeacherChatStudentId] = useState("");
+  const [teacherChatChannel, setTeacherChatChannel] = useState("student"); // "student" | "parent"
+  const [teacherChatInput, setTeacherChatInput] = useState("");
+  const [studentChatInput, setStudentChatInput] = useState("");
+  const [parentChatInput, setParentChatInput] = useState("");
 
   // Admin form states - Teacher
   const [teacherName, setTeacherName] = useState("");
@@ -240,7 +298,7 @@ export default function App() {
   const [editingStudentId, setEditingStudentId] = useState(null);
   const [expandedStudentId, setExpandedStudentId] = useState(null);
 
-  // Admin inline record editing state (for hours/minutes, attendance, topic, homework, notes)
+  // Admin inline record editing state
   const [editingRecordId, setEditingRecordId] = useState(null);
   const [recEditDurationMins, setRecEditDurationMins] = useState(0);
   const [recEditAttendance, setRecEditAttendance] = useState("present");
@@ -249,7 +307,12 @@ export default function App() {
   const [recEditNotes, setRecEditNotes] = useState("");
   const [adminRecordFilter, setAdminRecordFilter] = useState("");
 
-  // Admin schedule management states (Admin controls teacher schedules)
+  // Admin monthly archive selection
+  const [archiveMonthKey, setArchiveMonthKey] = useState(() =>
+    getMonthKeyFromDate(new Date())
+  );
+
+  // Admin schedule management states
   const [adminScheduleTeacherId, setAdminScheduleTeacherId] = useState("");
   const [adminScheduleFilterTeacherId, setAdminScheduleFilterTeacherId] =
     useState("");
@@ -293,6 +356,12 @@ export default function App() {
   const [nowTick, setNowTick] = useState(Date.now());
   const notifiedSessionIdsRef = useRef(new Set());
   const isFirstLoadRef = useRef(true);
+  const archiveCleanupDoneRef = useRef(false);
+
+  const currentMonthKey = useMemo(
+    () => getMonthKeyFromDate(nowTick),
+    [nowTick]
+  );
 
   const todayArabicName = useMemo(() => {
     const jsDay = new Date().getDay();
@@ -318,7 +387,6 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Live clock for 5-minute pre-session reminders & session timer
   useEffect(() => {
     const interval = setInterval(() => {
       setNowTick(Date.now());
@@ -326,7 +394,6 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // Save to localStorage whenever state changes
   useEffect(() => {
     try {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(state));
@@ -335,7 +402,27 @@ export default function App() {
     }
   }, [state]);
 
-  // Initial load from Supabase
+  // Automatic cleanup of expired monthly archives after grace period (day 6 of next month)
+  useEffect(() => {
+    if (archiveCleanupDoneRef.current) return;
+    if (!Array.isArray(state.monthlyArchives) || state.monthlyArchives.length === 0) {
+      return;
+    }
+    const now = Date.now();
+    const validArchives = state.monthlyArchives.filter((arch) => {
+      const deadline = getNextMonthGraceDeadline(arch.monthKey);
+      if (!deadline) return true;
+      return now < deadline.getTime();
+    });
+    if (validArchives.length !== state.monthlyArchives.length) {
+      archiveCleanupDoneRef.current = true;
+      setState((prev) => ({
+        ...prev,
+        monthlyArchives: validArchives,
+      }));
+    }
+  }, [state.monthlyArchives, nowTick]);
+
   const syncFromCloud = async (silent = false) => {
     if (!silent) setCloudStatus("checking");
     try {
@@ -347,13 +434,17 @@ export default function App() {
             prev.students.length > 0 ||
             prev.sessions.length > 0 ||
             prev.records.length > 0 ||
-            prev.schedules.length > 0;
+            prev.schedules.length > 0 ||
+            prev.messages.length > 0 ||
+            prev.monthlyArchives.length > 0;
           const cloudEmpty =
             cloudData.teachers.length === 0 &&
             cloudData.students.length === 0 &&
             cloudData.sessions.length === 0 &&
             cloudData.records.length === 0 &&
-            cloudData.schedules.length === 0;
+            cloudData.schedules.length === 0 &&
+            cloudData.messages.length === 0 &&
+            cloudData.monthlyArchives.length === 0;
           if (hasLocalData && cloudEmpty) {
             saveCloudState(prev).catch(() => {});
             return prev;
@@ -379,7 +470,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Push updates to Supabase when state changes after initial mount
   useEffect(() => {
     if (isFirstLoadRef.current) {
       isFirstLoadRef.current = false;
@@ -407,21 +497,18 @@ export default function App() {
     };
   }, [state]);
 
-  // Keep admin schedule teacher selection synced when teachers list updates
   useEffect(() => {
     if (!adminScheduleTeacherId && state.teachers.length > 0) {
       setAdminScheduleTeacherId(state.teachers[0].id);
     }
   }, [state.teachers, adminScheduleTeacherId]);
 
-  // Sync student zoom automatically from selected teacher unless manually customized
   useEffect(() => {
     if (studentZoomCustom) return;
     const selectedTeacher = state.teachers.find((t) => t.id === studentTeacherId);
     setStudentZoom(selectedTeacher?.zoomUrl || "");
   }, [studentTeacherId, state.teachers, studentZoomCustom]);
 
-  // 5-minute pre-session reminder check
   useEffect(() => {
     const fiveMinsMs = 5 * 60 * 1000;
     state.sessions.forEach((sess) => {
@@ -441,7 +528,6 @@ export default function App() {
     });
   }, [nowTick, state.sessions, state.students, state.teachers]);
 
-  // Helpers to look up entities
   const getTeacherById = (id) => state.teachers.find((t) => t.id === id) || null;
   const getStudentById = (id) => state.students.find((s) => s.id === id) || null;
 
@@ -452,23 +538,106 @@ export default function App() {
     return tch?.zoomUrl?.trim() || "";
   };
 
-  const getTeacherMinutesTotal = (teacherId) => {
-    return state.records
-      .filter((r) => r.teacherId === teacherId && r.attendance !== "absent")
-      .reduce((acc, r) => acc + (Number(r.durationMins) || 0), 0);
-  };
-
-  const getTeacherMinutesThisMonth = (teacherId) => {
-    const now = new Date();
-    const currentMonth = now.getMonth();
-    const currentYear = now.getFullYear();
+  // Current month minutes (by default)
+  const getTeacherMinutesForMonth = (teacherId, monthKey = currentMonthKey) => {
     return state.records
       .filter((r) => {
         if (r.teacherId !== teacherId || r.attendance === "absent") return false;
-        const d = new Date(r.date || r.createdAt);
-        return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+        return getMonthKeyFromDate(r.date || r.createdAt) === monthKey;
       })
       .reduce((acc, r) => acc + (Number(r.durationMins) || 0), 0);
+  };
+
+  const getTeacherMinutesTotal = (teacherId) => {
+    return getTeacherMinutesForMonth(teacherId, currentMonthKey);
+  };
+
+  // Archive current/selected month into monthlyArchives and clear those records from active counter
+  const handleArchiveMonth = (targetMonthKey = archiveMonthKey) => {
+    if (!targetMonthKey) return;
+    const monthRecords = state.records.filter(
+      (r) => getMonthKeyFromDate(r.date || r.createdAt) === targetMonthKey
+    );
+    if (monthRecords.length === 0) {
+      showToast(
+        `لا توجد سجلات حصص في شهر ${formatMonthKeyArabic(targetMonthKey)} لأرشفتها.`,
+        "warning"
+      );
+      return;
+    }
+
+    const breakdown = state.teachers.map((tch) => {
+      const mins = monthRecords
+        .filter((r) => r.teacherId === tch.id && r.attendance !== "absent")
+        .reduce((acc, r) => acc + (Number(r.durationMins) || 0), 0);
+      return {
+        teacherId: tch.id,
+        teacherName: tch.name,
+        teacherCode: tch.code,
+        totalMins: mins,
+      };
+    });
+
+    const newArchive = {
+      id: `arch_${targetMonthKey}_${Date.now()}`,
+      monthKey: targetMonthKey,
+      archivedAt: new Date().toISOString(),
+      breakdown,
+    };
+
+    setState((prev) => {
+      const remainingArchives = prev.monthlyArchives.filter(
+        (a) => a.monthKey !== targetMonthKey
+      );
+      const remainingRecords = prev.records.filter(
+        (r) => getMonthKeyFromDate(r.date || r.createdAt) !== targetMonthKey
+      );
+      return {
+        ...prev,
+        monthlyArchives: [newArchive, ...remainingArchives],
+        records: remainingRecords,
+      };
+    });
+
+    showToast(
+      `تم حفظ ساعات شهر ${formatMonthKeyArabic(
+        targetMonthKey
+      )} في الأرشيف وتصفير العداد الشهري (تبقى ظاهرة حتى يوم 6 من الشهر التالي).`,
+      "success"
+    );
+  };
+
+  const handleDeleteArchive = (archiveId) => {
+    setState((prev) => ({
+      ...prev,
+      monthlyArchives: prev.monthlyArchives.filter((a) => a.id !== archiveId),
+    }));
+    showToast("تم حذف الأرشيف الشهري", "info");
+  };
+
+  // Chat helper
+  const sendChatMessage = ({
+    teacherId,
+    studentId,
+    channel, // "student" | "parent"
+    senderRole, // "teacher" | "student" | "parent"
+    text,
+  }) => {
+    const clean = (text || "").trim();
+    if (!clean || !teacherId || !studentId) return;
+    const msg = {
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      teacherId,
+      studentId,
+      channel,
+      senderRole,
+      text: clean,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      messages: [...prev.messages, msg],
+    }));
   };
 
   const copyToClipboard = async (text) => {
@@ -482,7 +651,6 @@ export default function App() {
     }
   };
 
-  // Admin unlock
   const handleAdminLogin = (e) => {
     e.preventDefault();
     if (adminPassInput.trim() === ADMIN_PASSCODE) {
@@ -583,7 +751,7 @@ export default function App() {
     showToast("تم حذف المعلم", "info");
   };
 
-  // Student CRUD (automatically inherits teacher's fixed Zoom link)
+  // Student CRUD
   const resetStudentForm = () => {
     setStudentName("");
     setStudentAge("");
@@ -681,13 +849,14 @@ export default function App() {
       sessions: prev.sessions.filter((sess) => sess.studentId !== id),
       records: prev.records.filter((r) => r.studentId !== id),
       schedules: prev.schedules.filter((item) => item.studentId !== id),
+      messages: prev.messages.filter((m) => m.studentId !== id),
     }));
     if (expandedStudentId === id) setExpandedStudentId(null);
     if (editingStudentId === id) resetStudentForm();
     showToast("تم حذف الطالب وسجلاته", "info");
   };
 
-  // Record editing & deletion (allows Admin to edit/remove hours, attendance, topic, homework, notes)
+  // Record editing & deletion
   const startEditingRecord = (rec) => {
     setEditingRecordId(rec.id);
     setRecEditDurationMins(Number(rec.durationMins) || 0);
@@ -732,7 +901,7 @@ export default function App() {
     showToast("تم حذف سجل الحصة وتحديث عدد الساعات", "info");
   };
 
-  // Teacher / Student / Parent code logins
+  // Logins
   const handleTeacherCodeLogin = (e) => {
     e.preventDefault();
     const code = teacherCodeInput.trim().toUpperCase();
@@ -744,6 +913,7 @@ export default function App() {
       const firstStudent = state.students.find((s) => s.teacherId === found.id);
       if (firstStudent) {
         setSessionStudentId(firstStudent.id);
+        setTeacherChatStudentId(firstStudent.id);
       }
       showToast(`أهلاً بك يا معلم ${found.name}`, "success");
     } else {
@@ -779,7 +949,7 @@ export default function App() {
     }
   };
 
-  // Admin schedule CRUD (Admin controls teacher schedule; teacher only views and joins Zoom)
+  // Admin schedule CRUD
   const handleAdminAddScheduleLesson = (e) => {
     e.preventDefault();
     const targetTeacherId = adminScheduleTeacherId || state.teachers[0]?.id || "";
@@ -837,7 +1007,7 @@ export default function App() {
     showToast("تم حذف الموعد من الجدول", "info");
   };
 
-  // Start Zoom session (for Teacher or Student)
+  // Zoom session
   const startZoomSession = ({ actorRole, teacherId, studentId, zoomUrl }) => {
     const cleanUrl = (zoomUrl || "").trim();
     if (!cleanUrl) {
@@ -918,7 +1088,6 @@ export default function App() {
     setLiveSession(null);
   };
 
-  // Schedule upcoming session with 5-minute reminder
   const handleScheduleSession = (e, teacherId) => {
     e.preventDefault();
     const tch = getTeacherById(teacherId);
@@ -947,7 +1116,6 @@ export default function App() {
     showToast("تم جدولة الحصة وتفعيل تنبيه ما قبل الموعد بـ 5 دقائق", "success");
   };
 
-  // Log attendance, duration, homework & report
   const handleAddRecord = (e, teacherId) => {
     e.preventDefault();
     const tch = getTeacherById(teacherId);
@@ -1026,13 +1194,12 @@ export default function App() {
         });
         return;
       } catch {
-        // fallback to clipboard
+        // fallback
       }
     }
     copyToClipboard(reportText);
   };
 
-  // Filtered lists for Admin
   const filteredTeachers = useMemo(() => {
     const q = adminSearch.trim().toLowerCase();
     if (!q) return state.teachers;
@@ -1173,7 +1340,6 @@ export default function App() {
         <div className="h-1 w-full bg-gradient-to-l from-amber-300 via-amber-400 to-emerald-300" />
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            {/* Brand Title */}
             <div className="flex items-center gap-3.5">
               <button
                 type="button"
@@ -1193,7 +1359,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Cloud Sync Status & Manual Sync */}
             <div className="flex flex-wrap items-center gap-2.5">
               <div
                 className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-bold border ${
@@ -1249,7 +1414,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Role Navigation Tabs */}
           <nav className="mt-5 flex items-center gap-2 overflow-x-auto pb-1">
             {[
               { id: "student", label: "طالب", icon: GraduationCap },
@@ -1282,7 +1446,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Active Live Zoom Session Banner */}
       {liveSession && (
         <div className="bg-amber-50 border-b border-amber-300">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -1318,7 +1481,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Content Container */}
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         {/* ================= STUDENT VIEW ================= */}
         {activeRole === "student" && (
@@ -1366,31 +1528,65 @@ export default function App() {
                 </form>
               </div>
             ) : (
-              <StudentPortalView
-                student={loggedInStudent}
-                teacher={getTeacherById(loggedInStudent.teacherId)}
-                zoomUrl={getStudentZoomLink(loggedInStudent)}
-                records={state.records.filter((r) => r.studentId === loggedInStudent.id)}
-                sessions={state.sessions.filter((s) => s.studentId === loggedInStudent.id)}
-                onStartZoom={() =>
-                  startZoomSession({
-                    actorRole: "student",
-                    teacherId: loggedInStudent.teacherId,
-                    studentId: loggedInStudent.id,
-                    zoomUrl: getStudentZoomLink(loggedInStudent),
-                  })
-                }
-                onShareReport={() => handleShareReport(loggedInStudent)}
-                onLogout={() => {
-                  setLoggedInStudentId(null);
-                  setStudentCodeInput("");
-                }}
-              />
+              <div className="space-y-6">
+                <StudentPortalView
+                  student={loggedInStudent}
+                  teacher={getTeacherById(loggedInStudent.teacherId)}
+                  zoomUrl={getStudentZoomLink(loggedInStudent)}
+                  records={state.records.filter(
+                    (r) => r.studentId === loggedInStudent.id
+                  )}
+                  sessions={state.sessions.filter(
+                    (s) => s.studentId === loggedInStudent.id
+                  )}
+                  onStartZoom={() =>
+                    startZoomSession({
+                      actorRole: "student",
+                      teacherId: loggedInStudent.teacherId,
+                      studentId: loggedInStudent.id,
+                      zoomUrl: getStudentZoomLink(loggedInStudent),
+                    })
+                  }
+                  onShareReport={() => handleShareReport(loggedInStudent)}
+                  onLogout={() => {
+                    setLoggedInStudentId(null);
+                    setStudentCodeInput("");
+                  }}
+                />
+
+                {loggedInStudent.teacherId && (
+                  <ChatBox
+                    title={`شات مع المعلم (${
+                      getTeacherById(loggedInStudent.teacherId)?.name || "معلم"
+                    })`}
+                    myRole="student"
+                    messages={state.messages.filter(
+                      (m) =>
+                        m.teacherId === loggedInStudent.teacherId &&
+                        m.studentId === loggedInStudent.id &&
+                        m.channel === "student"
+                    )}
+                    value={studentChatInput}
+                    onChange={setStudentChatInput}
+                    onSend={() => {
+                      if (!studentChatInput.trim()) return;
+                      sendChatMessage({
+                        teacherId: loggedInStudent.teacherId,
+                        studentId: loggedInStudent.id,
+                        channel: "student",
+                        senderRole: "student",
+                        text: studentChatInput,
+                      });
+                      setStudentChatInput("");
+                    }}
+                  />
+                )}
+              </div>
             )}
           </section>
         )}
 
-        {/* ================= PARENT VIEW (REPORTS ONLY - NO ZOOM BUTTON) ================= */}
+        {/* ================= PARENT VIEW ================= */}
         {activeRole === "parent" && (
           <section className="space-y-6">
             {!loggedInParentStudent ? (
@@ -1436,18 +1632,49 @@ export default function App() {
                 </form>
               </div>
             ) : (
-              <ParentReportsView
-                student={loggedInParentStudent}
-                teacher={getTeacherById(loggedInParentStudent.teacherId)}
-                records={state.records.filter(
-                  (r) => r.studentId === loggedInParentStudent.id
+              <div className="space-y-6">
+                <ParentReportsView
+                  student={loggedInParentStudent}
+                  teacher={getTeacherById(loggedInParentStudent.teacherId)}
+                  records={state.records.filter(
+                    (r) => r.studentId === loggedInParentStudent.id
+                  )}
+                  onShareReport={() => handleShareReport(loggedInParentStudent)}
+                  onLogout={() => {
+                    setLoggedInParentStudentId(null);
+                    setParentCodeInput("");
+                  }}
+                />
+
+                {loggedInParentStudent.teacherId && (
+                  <ChatBox
+                    title={`شات ولي الأمر مع المعلم (${
+                      getTeacherById(loggedInParentStudent.teacherId)?.name ||
+                      "معلم"
+                    })`}
+                    myRole="parent"
+                    messages={state.messages.filter(
+                      (m) =>
+                        m.teacherId === loggedInParentStudent.teacherId &&
+                        m.studentId === loggedInParentStudent.id &&
+                        m.channel === "parent"
+                    )}
+                    value={parentChatInput}
+                    onChange={setParentChatInput}
+                    onSend={() => {
+                      if (!parentChatInput.trim()) return;
+                      sendChatMessage({
+                        teacherId: loggedInParentStudent.teacherId,
+                        studentId: loggedInParentStudent.id,
+                        channel: "parent",
+                        senderRole: "parent",
+                        text: parentChatInput,
+                      });
+                      setParentChatInput("");
+                    }}
+                  />
                 )}
-                onShareReport={() => handleShareReport(loggedInParentStudent)}
-                onLogout={() => {
-                  setLoggedInParentStudentId(null);
-                  setParentCodeInput("");
-                }}
-              />
+              </div>
             )}
           </section>
         )}
@@ -1466,7 +1693,7 @@ export default function App() {
                       دخول المعلم بالكود
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل الكود الذي أرسلته لك الإدارة لعرض طلابك، جدولك، وإدارة الحلقات والتقارير.
+                      أدخل الكود الذي أرسلته لك الإدارة لعرض طلابك، جدولك، الشات، والتقارير.
                     </p>
                   </div>
                 </div>
@@ -1499,7 +1726,6 @@ export default function App() {
               </div>
             ) : (
               <div className="space-y-6">
-                {/* Teacher Top Profile & Zoom Card */}
                 <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6">
                   <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                     <div className="space-y-1">
@@ -1554,8 +1780,8 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Sub-navigation inside Teacher Portal */}
-                  <div className="mt-5 pt-4 border-t border-stone-100 flex items-center gap-2">
+                  {/* Teacher Sub-tabs */}
+                  <div className="mt-5 pt-4 border-t border-stone-100 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setTeacherTab("overview")}
@@ -1580,13 +1806,33 @@ export default function App() {
                       <Calendar className="w-4 h-4" />
                       <span>الجدول</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setTeacherTab("chat")}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                        teacherTab === "chat"
+                          ? "bg-[#12463a] text-white shadow-sm"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
+                      }`}
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                      <span>
+                        الشات (
+                        {
+                          state.messages.filter(
+                            (m) => m.teacherId === loggedInTeacher.id
+                          ).length
+                        }
+                        )
+                      </span>
+                    </button>
                   </div>
 
-                  {/* Teacher Stats */}
+                  {/* Teacher Stats (Current Month) */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5">
                     <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
                       <div className="text-xs text-[#12463a] font-bold">
-                        إجمالي الساعات
+                        ساعات الشهر الحالي ({formatMonthKeyArabic(currentMonthKey)})
                       </div>
                       <div className="text-base font-bold text-stone-900 mt-1">
                         {formatDuration(getTeacherMinutesTotal(loggedInTeacher.id))}
@@ -1594,16 +1840,6 @@ export default function App() {
                     </div>
                     <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
                       <div className="text-xs text-amber-800 font-bold">
-                        ساعات هذا الشهر
-                      </div>
-                      <div className="text-base font-bold text-stone-900 mt-1">
-                        {formatDuration(
-                          getTeacherMinutesThisMonth(loggedInTeacher.id)
-                        )}
-                      </div>
-                    </div>
-                    <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
-                      <div className="text-xs text-[#12463a] font-bold">
                         الطلاب التابعون للمعلم
                       </div>
                       <div className="text-base font-bold text-stone-900 mt-1">
@@ -1615,11 +1851,112 @@ export default function App() {
                         طالب
                       </div>
                     </div>
+                    <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
+                      <div className="text-xs text-[#12463a] font-bold">
+                        رسائل الشات
+                      </div>
+                      <div className="text-base font-bold text-stone-900 mt-1">
+                        {
+                          state.messages.filter(
+                            (m) => m.teacherId === loggedInTeacher.id
+                          ).length
+                        }{" "}
+                        رسالة
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                {teacherTab === "schedule" ? (
-                  /* ================= TEACHER SCHEDULE TAB (READ-ONLY + ZOOM JOIN ONLY) ================= */
+                {teacherTab === "chat" ? (
+                  /* ================= TEACHER CHAT TAB ================= */
+                  <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
+                        <MessageSquare className="w-5 h-5 text-[#12463a]" />
+                        <span>شات المعلم مع الطلاب وأولياء الأمور</span>
+                      </h3>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={teacherChatStudentId}
+                          onChange={(e) => setTeacherChatStudentId(e.target.value)}
+                          className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2 text-xs font-bold"
+                        >
+                          <option value="">اختر الطالب</option>
+                          {state.students
+                            .filter((s) => s.teacherId === loggedInTeacher.id)
+                            .map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name} ({s.code})
+                              </option>
+                            ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => setTeacherChatChannel("student")}
+                          className={`rounded-xl px-3 py-2 text-xs font-bold ${
+                            teacherChatChannel === "student"
+                              ? "bg-[#12463a] text-white"
+                              : "bg-stone-100 text-stone-700"
+                          }`}
+                        >
+                          مع الطالب
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTeacherChatChannel("parent")}
+                          className={`rounded-xl px-3 py-2 text-xs font-bold ${
+                            teacherChatChannel === "parent"
+                              ? "bg-amber-400 text-[#0b342b]"
+                              : "bg-stone-100 text-stone-700"
+                          }`}
+                        >
+                          مع ولي الأمر
+                        </button>
+                      </div>
+                    </div>
+
+                    {!teacherChatStudentId ? (
+                      <p className="text-sm text-stone-500 bg-[#fbf9f5] rounded-2xl p-4 border border-stone-200/70">
+                        اختر طالباً لفتح المحادثة معه أو مع ولي أمره.
+                      </p>
+                    ) : (
+                      <ChatBox
+                        title={
+                          teacherChatChannel === "parent"
+                            ? `محادثة مع ولي أمر ${
+                                getStudentById(teacherChatStudentId)?.name || ""
+                              }`
+                            : `محادثة مع الطالب ${
+                                getStudentById(teacherChatStudentId)?.name || ""
+                              }`
+                        }
+                        myRole="teacher"
+                        messages={state.messages.filter(
+                          (m) =>
+                            m.teacherId === loggedInTeacher.id &&
+                            m.studentId === teacherChatStudentId &&
+                            m.channel === teacherChatChannel
+                        )}
+                        value={teacherChatInput}
+                        onChange={setTeacherChatInput}
+                        onSend={() => {
+                          if (!teacherChatInput.trim()) return;
+                          sendChatMessage({
+                            teacherId: loggedInTeacher.id,
+                            studentId: teacherChatStudentId,
+                            channel: teacherChatChannel,
+                            senderRole: "teacher",
+                            text: teacherChatInput,
+                          });
+                          setTeacherChatInput("");
+                        }}
+                      />
+                    )}
+                  </div>
+                ) : teacherTab === "schedule" ? (
+                  /* ================= TEACHER SCHEDULE TAB (READ-ONLY + ZOOM JOIN) ================= */
                   <div className="space-y-4">
                     <div className="bg-amber-50/90 rounded-2xl border border-amber-300/70 px-4 py-3 text-xs font-semibold text-amber-950 flex items-center justify-between gap-2">
                       <span>
@@ -1727,7 +2064,6 @@ export default function App() {
                 ) : (
                   /* ================= TEACHER OVERVIEW TAB ================= */
                   <>
-                    {/* Teacher Students & Quick Zoom */}
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6">
                       <h3 className="text-base font-bold text-stone-900 mb-4 flex items-center gap-2">
                         <Users className="w-5 h-5 text-[#12463a]" />
@@ -1767,7 +2103,7 @@ export default function App() {
                                       </span>
                                     </p>
                                   </div>
-                                  <div className="flex items-center gap-2 pt-2 border-t border-stone-200/70">
+                                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-200/70">
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -1785,6 +2121,17 @@ export default function App() {
                                     </button>
                                     <button
                                       type="button"
+                                      onClick={() => {
+                                        setTeacherChatStudentId(std.id);
+                                        setTeacherTab("chat");
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 text-amber-950 border border-amber-400/40 px-3 py-2 text-xs font-bold transition"
+                                    >
+                                      <MessageSquare className="w-3.5 h-3.5" />
+                                      <span>شات</span>
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={() => handleShareReport(std)}
                                       className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-stone-100 border border-stone-300 text-stone-700 px-3 py-2 text-xs font-bold transition"
                                     >
@@ -1799,9 +2146,7 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* Schedule Session & Log Attendance/Homework */}
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                      {/* Schedule Upcoming Session */}
                       <form
                         onSubmit={(e) => handleScheduleSession(e, loggedInTeacher.id)}
                         className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
@@ -1851,7 +2196,6 @@ export default function App() {
                         </button>
                       </form>
 
-                      {/* Log Attendance & Report */}
                       <form
                         onSubmit={(e) => handleAddRecord(e, loggedInTeacher.id)}
                         className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
@@ -2035,10 +2379,10 @@ export default function App() {
                     </div>
                     <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5">
                       <div className="text-xs text-[#12463a] font-bold">
-                        مواعيد الجداول
+                        الأرشيف الشهري
                       </div>
                       <div className="text-xl font-extrabold text-stone-900 mt-0.5">
-                        {state.schedules.length}
+                        {state.monthlyArchives.length}
                       </div>
                     </div>
                   </div>
@@ -2067,7 +2411,6 @@ export default function App() {
 
                 {/* Add / Edit Teacher & Student Forms */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {/* Teacher Form */}
                   <form
                     onSubmit={handleSaveTeacher}
                     className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
@@ -2100,7 +2443,7 @@ export default function App() {
                           value={teacherName}
                           onChange={(e) => setTeacherName(e.target.value)}
                           placeholder="مثال: الشيخ أحمد محمود"
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                         />
                       </div>
 
@@ -2113,7 +2456,7 @@ export default function App() {
                           value={teacherSpecialty}
                           onChange={(e) => setTeacherSpecialty(e.target.value)}
                           placeholder="تحفيظ وتجويد"
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                         />
                       </div>
                     </div>
@@ -2128,7 +2471,7 @@ export default function App() {
                           value={teacherPhone}
                           onChange={(e) => setTeacherPhone(e.target.value)}
                           placeholder="01xxxxxxxxx"
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                         />
                       </div>
 
@@ -2141,12 +2484,11 @@ export default function App() {
                           value={teacherZoom}
                           onChange={(e) => setTeacherZoom(e.target.value)}
                           placeholder="https://zoom.us/j/..."
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                         />
                       </div>
                     </div>
 
-                    {/* When editing a teacher, allow editing/removing their logged hours/records directly */}
                     {editingTeacherId && (
                       <div className="rounded-2xl bg-[#fbf9f5] border border-amber-400/50 p-3.5 space-y-2.5">
                         <div className="flex items-center justify-between">
@@ -2161,7 +2503,7 @@ export default function App() {
                         {state.records.filter((r) => r.teacherId === editingTeacherId)
                           .length === 0 ? (
                           <p className="text-[11px] text-stone-500">
-                            لا توجد حصص مسجلة لهذا المعلم حالياً (0 ساعة).
+                            لا توجد حصص مسجلة لهذا المعلم في الشهر الحالي.
                           </p>
                         ) : (
                           <div className="space-y-2 max-h-48 overflow-y-auto">
@@ -2218,7 +2560,6 @@ export default function App() {
                     </button>
                   </form>
 
-                  {/* Student Form */}
                   <form
                     onSubmit={handleSaveStudent}
                     className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
@@ -2251,7 +2592,7 @@ export default function App() {
                           value={studentName}
                           onChange={(e) => setStudentName(e.target.value)}
                           placeholder="مثال: يوسف محمد"
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                         />
                       </div>
 
@@ -2264,7 +2605,7 @@ export default function App() {
                           value={studentAge}
                           onChange={(e) => setStudentAge(e.target.value)}
                           placeholder="مثال: 10 سنوات"
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                         />
                       </div>
                     </div>
@@ -2306,7 +2647,7 @@ export default function App() {
                           setStudentTeacherId(e.target.value);
                           setStudentZoomCustom(false);
                         }}
-                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                       >
                         <option value="">اختر المعلم</option>
                         {state.teachers.map((t) => (
@@ -2344,7 +2685,7 @@ export default function App() {
                           setStudentZoomCustom(true);
                         }}
                         placeholder="يُضاف تلقائياً من رابط المعلم الثابت..."
-                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                       />
                     </div>
 
@@ -2360,6 +2701,94 @@ export default function App() {
                       </span>
                     </button>
                   </form>
+                </div>
+
+                {/* ================= MONTHLY ARCHIVE & GRACE PERIOD (DAY 6) ================= */}
+                <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-stone-100 pb-3">
+                    <div>
+                      <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
+                        <Archive className="w-5 h-5 text-[#12463a]" />
+                        <span>أرشيف الساعات الشهري (شهر بشهر)</span>
+                      </h3>
+                      <p className="text-xs text-stone-500 mt-0.5">
+                        يُحفظ حساب كل شهر عند إغلاقه، وتبقى الأشهر السابقة ظاهرة للإدارة حتى يوم 6 من الشهر التالي ثم تُحذف تلقائياً.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="month"
+                        value={archiveMonthKey}
+                        onChange={(e) => setArchiveMonthKey(e.target.value)}
+                        className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2 text-xs font-mono font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleArchiveMonth(archiveMonthKey)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2 text-xs font-bold transition"
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                        <span>أرشفة الشهر وتصفير العداد</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {state.monthlyArchives.length === 0 ? (
+                    <p className="text-xs text-stone-400 py-2">
+                      لا توجد أشهر مؤرشفة حالياً.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {state.monthlyArchives.map((arch) => {
+                        const deadline = getNextMonthGraceDeadline(arch.monthKey);
+                        return (
+                          <div
+                            key={arch.id}
+                            className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 space-y-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-extrabold text-sm text-[#12463a]">
+                                  {formatMonthKeyArabic(arch.monthKey)}
+                                </div>
+                                {deadline && (
+                                  <div className="text-[11px] text-amber-900">
+                                    مهلة الحساب حتى يوم 6 من الشهر التالي (حذف تلقائي:{" "}
+                                    {deadline.toLocaleDateString("ar-EG")})
+                                  </div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteArchive(arch.id)}
+                                className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1 text-xs font-bold"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>حذف</span>
+                              </button>
+                            </div>
+
+                            <div className="space-y-1.5 text-xs">
+                              {(arch.breakdown || []).map((row) => (
+                                <div
+                                  key={row.teacherId}
+                                  className="flex items-center justify-between rounded-xl bg-white border border-stone-200/70 px-3 py-2"
+                                >
+                                  <span className="font-bold text-stone-800">
+                                    {row.teacherName}
+                                  </span>
+                                  <span className="font-bold text-[#12463a]">
+                                    {formatDuration(row.totalMins)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* ================= ADMIN SCHEDULE CONTROL PANEL ================= */}
@@ -2442,7 +2871,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* From -> To in 12-hour format */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
                         <label className="block text-xs font-extrabold text-[#12463a]">
@@ -2541,7 +2969,7 @@ export default function App() {
 
                       <div>
                         <label className="block text-xs font-bold text-stone-700 mb-1">
-                          رابط الزوم (اختياري - يأخذ رابط المعلم/الطالب تلقائياً)
+                          رابط الزوم (اختياري)
                         </label>
                         <input
                           type="url"
@@ -2562,7 +2990,6 @@ export default function App() {
                     </button>
                   </form>
 
-                  {/* Filter & View Scheduled Slots */}
                   <div className="pt-4 border-t border-stone-100 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                       <span className="text-xs font-extrabold text-stone-800">
@@ -2640,12 +3067,12 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Teachers Roster & Details (Hours right next to teacher name) */}
+                {/* Teachers Roster */}
                 <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
                   <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
                     <Clock className="w-5 h-5 text-[#12463a]" />
                     <span>
-                      المعلمون وساعات العمل (اضغط على اسم المعلم لعرض التفاصيل)
+                      المعلمون وساعات الشهر الحالي ({formatMonthKeyArabic(currentMonthKey)})
                     </span>
                   </h3>
 
@@ -2732,28 +3159,14 @@ export default function App() {
                             </div>
 
                             {isExpanded && (
-                              <div className="px-4 pb-4 pt-2 border-t border-stone-200/80 bg-white space-y-3 text-xs">
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                  <div className="rounded-xl bg-[#fbf9f5] p-3 border border-stone-200/70">
-                                    <div className="text-stone-500">إجمالي الساعات</div>
-                                    <div className="font-bold text-stone-900 mt-1">
-                                      {formatDuration(totalMins)}
-                                    </div>
-                                  </div>
-                                  <div className="rounded-xl bg-[#fbf9f5] p-3 border border-stone-200/70">
-                                    <div className="text-stone-500">ساعات هذا الشهر</div>
-                                    <div className="font-bold text-stone-900 mt-1">
-                                      {formatDuration(
-                                        getTeacherMinutesThisMonth(tch.id)
-                                      )}
-                                    </div>
-                                  </div>
-                                  <div className="rounded-xl bg-[#fbf9f5] p-3 border border-stone-200/70">
-                                    <div className="text-stone-500">رابط زوم الثابت</div>
-                                    <div className="font-mono text-[#12463a] break-all mt-1">
-                                      {tch.zoomUrl || "غير محدد"}
-                                    </div>
-                                  </div>
+                              <div className="px-4 pb-4 pt-2 border-t border-stone-200/80 bg-white text-xs">
+                                <div className="rounded-xl bg-[#fbf9f5] p-3 border border-stone-200/70">
+                                  <span className="text-stone-500">
+                                    رابط زوم الثابت:{" "}
+                                  </span>
+                                  <span className="font-mono text-[#12463a] break-all">
+                                    {tch.zoomUrl || "غير محدد"}
+                                  </span>
                                 </div>
                               </div>
                             )}
@@ -2764,13 +3177,11 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Students Roster & Details */}
+                {/* Students Roster */}
                 <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
                   <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
                     <GraduationCap className="w-5 h-5 text-amber-700" />
-                    <span>
-                      الطلاب (اضغط على اسم الطالب لعرض التفاصيل)
-                    </span>
+                    <span>الطلاب</span>
                   </h3>
 
                   {filteredStudents.length === 0 ? (
@@ -2859,15 +3270,13 @@ export default function App() {
                             </div>
 
                             {isExpanded && (
-                              <div className="px-4 pb-4 pt-2 border-t border-stone-200/80 bg-white text-xs space-y-2">
-                                <div>
-                                  <span className="text-stone-500">
-                                    رابط الزوم الثابت للطالب:
-                                  </span>{" "}
-                                  <span className="font-mono text-[#12463a] break-all">
-                                    {zLink || "غير محدد"}
-                                  </span>
-                                </div>
+                              <div className="px-4 pb-4 pt-2 border-t border-stone-200/80 bg-white text-xs">
+                                <span className="text-stone-500">
+                                  رابط الزوم الثابت للطالب:{" "}
+                                </span>
+                                <span className="font-mono text-[#12463a] break-all">
+                                  {zLink || "غير محدد"}
+                                </span>
                               </div>
                             )}
                           </div>
@@ -2877,7 +3286,7 @@ export default function App() {
                   )}
                 </div>
 
-                {/* ================= ADMIN RECORDS & HOURS MANAGEMENT ================= */}
+                {/* Admin Records & Hours Management */}
                 <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-stone-100 pb-3">
                     <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
@@ -2939,7 +3348,7 @@ export default function App() {
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                   <div>
                                     <label className="block text-[11px] font-bold text-stone-700 mb-1">
-                                      المدة بالدقائق (0 لتصفير ساعات الحصة)
+                                      المدة بالدقائق
                                     </label>
                                     <input
                                       type="number"
@@ -3013,15 +3422,13 @@ export default function App() {
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="submit"
-                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2 text-xs font-bold"
-                                  >
-                                    <Save className="w-3.5 h-3.5" />
-                                    <span>حفظ التعديل</span>
-                                  </button>
-                                </div>
+                                <button
+                                  type="submit"
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2 text-xs font-bold"
+                                >
+                                  <Save className="w-3.5 h-3.5" />
+                                  <span>حفظ التعديل</span>
+                                </button>
                               </form>
                             ) : (
                               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -3074,6 +3481,83 @@ export default function App() {
           </section>
         )}
       </main>
+    </div>
+  );
+}
+
+function ChatBox({ title, myRole, messages, value, onChange, onSend }) {
+  const roleLabel = (r) =>
+    r === "teacher" ? "المعلم" : r === "parent" ? "ولي الأمر" : "الطالب";
+
+  return (
+    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
+      <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+        <MessageSquare className="w-5 h-5 text-[#12463a]" />
+        <span>{title}</span>
+      </h3>
+
+      <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 max-h-80 overflow-y-auto space-y-2.5">
+        {messages.length === 0 ? (
+          <p className="text-xs text-stone-400 text-center py-4">
+            لا توجد رسائل بعد. ابدأ المحادثة الآن.
+          </p>
+        ) : (
+          messages.map((m) => {
+            const isMine = m.senderRole === myRole;
+            return (
+              <div
+                key={m.id}
+                className={`flex flex-col ${
+                  isMine ? "items-start" : "items-end"
+                }`}
+              >
+                <div
+                  className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-sm ${
+                    isMine
+                      ? "bg-[#12463a] text-white"
+                      : "bg-white text-stone-900 border border-stone-200"
+                  }`}
+                >
+                  <div
+                    className={`text-[10px] font-bold mb-1 ${
+                      isMine ? "text-amber-200" : "text-[#12463a]"
+                    }`}
+                  >
+                    {roleLabel(m.senderRole)}
+                  </div>
+                  <div>{m.text}</div>
+                </div>
+                <span className="text-[10px] text-stone-400 mt-1 px-1">
+                  {formatDateTimeDisplay(m.createdAt)}
+                </span>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSend();
+        }}
+        className="flex items-center gap-2"
+      >
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="اكتب رسالتك هنا..."
+          className="flex-1 rounded-xl border border-stone-300 bg-[#fbf9f5] focus:bg-white px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+        />
+        <button
+          type="submit"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2.5 text-sm font-bold transition"
+        >
+          <Send className="w-4 h-4" />
+          <span>إرسال</span>
+        </button>
+      </form>
     </div>
   );
 }
@@ -3137,7 +3621,6 @@ function ParentReportsView({
           </div>
         </div>
 
-        {/* Summary Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6 pt-5 border-t border-stone-100">
           <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
             <div className="text-xs text-emerald-800 font-bold">أيام الحضور</div>
@@ -3162,7 +3645,6 @@ function ParentReportsView({
         </div>
       </div>
 
-      {/* Student Reports, Homework & Notes */}
       <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
           <FileText className="w-5 h-5 text-[#12463a]" />
@@ -3244,7 +3726,6 @@ function StudentPortalView({
 
   return (
     <div className="space-y-6">
-      {/* Student Header Card with Fixed Zoom Button */}
       <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1.5">
@@ -3300,7 +3781,6 @@ function StudentPortalView({
           </div>
         </div>
 
-        {/* Summary Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6 pt-5 border-t border-stone-100">
           <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
             <div className="text-xs text-emerald-800 font-bold">أيام الحضور</div>
@@ -3325,7 +3805,6 @@ function StudentPortalView({
         </div>
       </div>
 
-      {/* Upcoming Sessions */}
       {sessions.length > 0 && (
         <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
           <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
@@ -3360,7 +3839,6 @@ function StudentPortalView({
         </div>
       )}
 
-      {/* Records, Homework & Notes */}
       <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
           <FileText className="w-5 h-5 text-[#12463a]" />
