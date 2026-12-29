@@ -42,7 +42,7 @@ const SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxlbXdoemFld3FybHpsaG5hbXhjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxOTM5NjUsImV4cCI6MjExMjc2OTk2NX0.IuVZGdOoWv9tMgnyKidMEai7PWJO_KIdDVwOmPQjyM4";
 
 const ADMIN_PASSCODE = "Risaltelquran###21112007";
-const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v5";
+const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v4";
 
 const DAYS_OF_WEEK = [
   "السبت",
@@ -106,7 +106,6 @@ const INITIAL_STATE = {
   messages: [],
   monthlyArchives: [],
   monthlyTargets: [],
-  lastUpdatedAt: 0,
 };
 
 function generateCode(prefix) {
@@ -155,7 +154,6 @@ function normalizeState(raw) {
     monthlyTargets: Array.isArray(raw.monthlyTargets)
       ? raw.monthlyTargets
       : [],
-    lastUpdatedAt: Number(raw.lastUpdatedAt) || 0,
   };
 }
 
@@ -316,14 +314,15 @@ export default function App() {
   const [teacherTab, setTeacherTab] = useState("overview");
 
   const [adminTab, setAdminTab] = useState("dashboard");
+
   const [authError, setAuthError] = useState("");
 
-  // Chat states
+  // Chat states (Parent <-> Admin)
   const [adminChatStudentId, setAdminChatStudentId] = useState("");
   const [adminChatInput, setAdminChatInput] = useState("");
   const [parentChatInput, setParentChatInput] = useState("");
 
-  // Monthly target form states
+  // Monthly target form states (Teacher)
   const [targetStudentId, setTargetStudentId] = useState("");
   const [targetMonthKey, setTargetMonthKey] = useState(() =>
     getMonthKeyFromDate(new Date())
@@ -349,6 +348,7 @@ export default function App() {
   const [editingStudentCode, setEditingStudentCode] = useState("");
   const [editingParentCode, setEditingParentCode] = useState("");
   const [editingStudentId, setEditingStudentId] = useState(null);
+  const [expandedStudentId, setExpandedStudentId] = useState(null);
 
   // Admin inline record editing state
   const [editingRecordId, setEditingRecordId] = useState(null);
@@ -407,7 +407,8 @@ export default function App() {
   const [liveSession, setLiveSession] = useState(null);
   const [nowTick, setNowTick] = useState(Date.now());
   const notifiedSessionIdsRef = useRef(new Set());
-  const dirtyPushRef = useRef(false);
+  const isFirstLoadRef = useRef(true);
+  const archiveCleanupDoneRef = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -434,17 +435,6 @@ export default function App() {
     setToast({ id: Date.now(), message, type });
   };
 
-  const commitState = (updater) => {
-    dirtyPushRef.current = true;
-    setState((prev) => {
-      const next = typeof updater === "function" ? updater(prev) : updater;
-      return {
-        ...next,
-        lastUpdatedAt: Date.now(),
-      };
-    });
-  };
-
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 3500);
@@ -466,7 +456,26 @@ export default function App() {
     }
   }, [state]);
 
-  // Live polling sync (like WhatsApp) every 2.5 seconds
+  useEffect(() => {
+    if (archiveCleanupDoneRef.current) return;
+    if (!Array.isArray(state.monthlyArchives) || state.monthlyArchives.length === 0) {
+      return;
+    }
+    const now = Date.now();
+    const validArchives = state.monthlyArchives.filter((arch) => {
+      const deadline = getNextMonthGraceDeadline(arch.monthKey);
+      if (!deadline) return true;
+      return now < deadline.getTime();
+    });
+    if (validArchives.length !== state.monthlyArchives.length) {
+      archiveCleanupDoneRef.current = true;
+      setState((prev) => ({
+        ...prev,
+        monthlyArchives: validArchives,
+      }));
+    }
+  }, [state.monthlyArchives, nowTick]);
+
   const syncFromCloud = async (silent = false) => {
     if (!silent) setCloudStatus("checking");
     try {
@@ -474,11 +483,57 @@ export default function App() {
       if (cloudData) {
         setState((prev) => {
           const prevMsgIds = new Set((prev.messages || []).map((m) => m.id));
-          const hasNewCloudMsg = (cloudData.messages || []).some(
-            (m) => !prevMsgIds.has(m.id)
+          const prevTargetKeys = new Set(
+            (prev.monthlyTargets || []).map((t) => `${t.id}_${t.updatedAt}`)
           );
-          if (hasNewCloudMsg && !silent) {
+
+          const mergedMessages = mergeById(
+            prev.messages,
+            cloudData.messages
+          ).sort(
+            (a, b) =>
+              new Date(a.createdAt || 0).getTime() -
+              new Date(b.createdAt || 0).getTime()
+          );
+
+          const mergedTargets = mergeById(
+            prev.monthlyTargets,
+            cloudData.monthlyTargets
+          );
+
+          const hasNewMsg = mergedMessages.some((m) => !prevMsgIds.has(m.id));
+          const hasNewTarget = mergedTargets.some(
+            (t) => !prevTargetKeys.has(`${t.id}_${t.updatedAt}`)
+          );
+
+          if (silent && hasNewMsg) {
             showToast("وصلت رسالة جديدة في الشات", "info");
+          }
+          if (silent && hasNewTarget) {
+            showToast("تم تحديث التقرير الشهري لولي الأمر", "success");
+          }
+
+          const hasLocalData =
+            prev.teachers.length > 0 ||
+            prev.students.length > 0 ||
+            prev.sessions.length > 0 ||
+            prev.records.length > 0 ||
+            prev.schedules.length > 0 ||
+            prev.messages.length > 0 ||
+            prev.monthlyArchives.length > 0 ||
+            prev.monthlyTargets.length > 0;
+          const cloudEmpty =
+            cloudData.teachers.length === 0 &&
+            cloudData.students.length === 0 &&
+            cloudData.sessions.length === 0 &&
+            cloudData.records.length === 0 &&
+            cloudData.schedules.length === 0 &&
+            cloudData.messages.length === 0 &&
+            cloudData.monthlyArchives.length === 0 &&
+            cloudData.monthlyTargets.length === 0;
+          if (hasLocalData && cloudEmpty) {
+            saveCloudState(prev).catch(() => {});
+            return prev;
           }
 
           return {
@@ -488,31 +543,20 @@ export default function App() {
             records: mergeById(prev.records, cloudData.records),
             notifications: mergeById(prev.notifications, cloudData.notifications),
             schedules: mergeById(prev.schedules, cloudData.schedules),
-            messages: mergeById(prev.messages, cloudData.messages).sort(
-              (a, b) =>
-                new Date(a.createdAt || 0).getTime() -
-                new Date(b.createdAt || 0).getTime()
-            ),
+            messages: mergedMessages,
             monthlyArchives: mergeById(
               prev.monthlyArchives,
               cloudData.monthlyArchives
             ),
-            monthlyTargets: mergeById(
-              prev.monthlyTargets,
-              cloudData.monthlyTargets
-            ),
-            lastUpdatedAt: Math.max(
-              Number(prev.lastUpdatedAt) || 0,
-              Number(cloudData.lastUpdatedAt) || 0
-            ),
+            monthlyTargets: mergedTargets,
           };
         });
-      } else if (dirtyPushRef.current) {
+      } else {
         await saveCloudState(stateRef.current);
       }
       setCloudStatus("online");
       setLastSyncTime(new Date());
-      if (!silent) showToast("تمت المزامنة مع السحابة بنجاح", "success");
+      if (!silent) showToast("تم الاتصال بقاعدة البيانات السحابية بنجاح", "success");
     } catch {
       setCloudStatus("local");
       if (!silent) {
@@ -525,17 +569,18 @@ export default function App() {
     syncFromCloud(true);
     const poll = setInterval(() => {
       syncFromCloud(true);
-    }, 2500);
+    }, 1500);
     return () => clearInterval(poll);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Push local mutations to cloud immediately
   useEffect(() => {
-    if (!dirtyPushRef.current) return;
-    dirtyPushRef.current = false;
+    if (isFirstLoadRef.current) {
+      isFirstLoadRef.current = false;
+      return;
+    }
     let cancelled = false;
-    const pushNow = async () => {
+    const pushUpdate = async () => {
       setCloudStatus("saving");
       try {
         await saveCloudState(state);
@@ -549,9 +594,10 @@ export default function App() {
         }
       }
     };
-    pushNow();
+    const timer = setTimeout(pushUpdate, 150);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [state]);
 
@@ -609,6 +655,7 @@ export default function App() {
     return tch?.meetUrl?.trim() || "";
   };
 
+  // Current month minutes (counts present and absent only)
   const getTeacherMinutesForMonth = (teacherId, monthKey = currentMonthKey) => {
     return state.records
       .filter((r) => {
@@ -657,7 +704,7 @@ export default function App() {
       breakdown,
     };
 
-    commitState((prev) => {
+    setState((prev) => {
       const remainingArchives = prev.monthlyArchives.filter(
         (a) => a.monthKey !== targetMonthKey
       );
@@ -672,36 +719,45 @@ export default function App() {
     });
 
     showToast(
-      `تم حفظ ساعات شهر ${formatMonthKeyArabic(targetMonthKey)} في الأرشيف.`,
+      `تم حفظ ساعات شهر ${formatMonthKeyArabic(
+        targetMonthKey
+      )} في الأرشيف وتصفير العداد الشهري.`,
       "success"
     );
   };
 
   const handleDeleteArchive = (archiveId) => {
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       monthlyArchives: prev.monthlyArchives.filter((a) => a.id !== archiveId),
     }));
     showToast("تم حذف الأرشيف الشهري", "info");
   };
 
+  // Parent <-> Admin Chat (immediate cloud push)
   const sendParentAdminMessage = ({ studentId, senderRole, text }) => {
     const clean = (text || "").trim();
     if (!clean || !studentId) return;
+    const nowIso = new Date().toISOString();
     const msg = {
-      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       studentId,
       senderRole,
       text: clean,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
-    commitState((prev) => ({
-      ...prev,
-      messages: [...prev.messages, msg],
-    }));
+    setState((prev) => {
+      const next = {
+        ...prev,
+        messages: [...prev.messages, msg],
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
   };
 
+  // Monthly Target (Teacher per student - immediate cloud push so parent sees it right away)
   const handleSaveMonthlyTarget = (e, teacherId) => {
     e.preventDefault();
     if (!targetStudentId) {
@@ -715,7 +771,7 @@ export default function App() {
     const cleanMonth = targetMonthKey || currentMonthKey;
     const nowIso = new Date().toISOString();
     const entry = {
-      id: `tgt_${targetStudentId}_${cleanMonth}`,
+      id: `tgt_${teacherId}_${targetStudentId}_${cleanMonth}`,
       teacherId,
       studentId: targetStudentId,
       monthKey: cleanMonth,
@@ -725,23 +781,30 @@ export default function App() {
       createdAt: nowIso,
     };
 
-    commitState((prev) => {
+    setState((prev) => {
       const others = prev.monthlyTargets.filter(
-        (t) => !(t.studentId === targetStudentId && t.monthKey === cleanMonth)
+        (t) =>
+          !(
+            t.studentId === targetStudentId &&
+            t.monthKey === cleanMonth &&
+            t.teacherId === teacherId
+          )
       );
-      return {
+      const next = {
         ...prev,
         monthlyTargets: [entry, ...others],
       };
+      saveCloudState(next).catch(() => {});
+      return next;
     });
 
     setTargetTitle("");
     setTargetPlan("");
-    showToast("تم إرسال وحفظ التقرير الشهري؛ سيظهر لولي الأمر فوراً", "success");
+    showToast("تم حفظ تقرير المستهدف الشهري وإرساله لولي الأمر فوراً", "success");
   };
 
   const handleDeleteMonthlyTarget = (id) => {
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       monthlyTargets: prev.monthlyTargets.filter((t) => t.id !== id),
     }));
@@ -789,10 +852,9 @@ export default function App() {
     }
     const cleanZoom = teacherZoom.trim();
     const cleanMeet = teacherMeet.trim();
-    const nowIso = new Date().toISOString();
 
     if (editingTeacherId) {
-      commitState((prev) => {
+      setState((prev) => {
         const updatedTeachers = prev.teachers.map((t) =>
           t.id === editingTeacherId
             ? {
@@ -802,13 +864,12 @@ export default function App() {
                 specialty: teacherSpecialty.trim() || "تحفيظ وتجويد",
                 zoomUrl: cleanZoom,
                 meetUrl: cleanMeet,
-                updatedAt: nowIso,
               }
             : t
         );
         const updatedStudents = prev.students.map((s) => {
           if (s.teacherId === editingTeacherId && !s.hasCustomZoom) {
-            return { ...s, zoomUrl: cleanZoom, updatedAt: nowIso };
+            return { ...s, zoomUrl: cleanZoom };
           }
           return s;
         });
@@ -831,11 +892,10 @@ export default function App() {
       specialty: teacherSpecialty.trim() || "تحفيظ وتجويد",
       zoomUrl: cleanZoom,
       meetUrl: cleanMeet,
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: new Date().toISOString(),
     };
 
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       teachers: [...prev.teachers, newTeacher],
     }));
@@ -854,7 +914,7 @@ export default function App() {
   };
 
   const handleDeleteTeacher = (id) => {
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       teachers: prev.teachers.filter((t) => t.id !== id),
       students: prev.students.map((s) =>
@@ -889,10 +949,9 @@ export default function App() {
     const assignedTeacher = getTeacherById(studentTeacherId);
     const resolvedZoom =
       studentZoom.trim() || assignedTeacher?.zoomUrl?.trim() || "";
-    const nowIso = new Date().toISOString();
 
     if (editingStudentId) {
-      commitState((prev) => ({
+      setState((prev) => ({
         ...prev,
         students: prev.students.map((s) =>
           s.id === editingStudentId
@@ -908,13 +967,12 @@ export default function App() {
                 hasCustomZoom:
                   Boolean(studentZoom.trim()) &&
                   studentZoom.trim() !== (assignedTeacher?.zoomUrl?.trim() || ""),
-                updatedAt: nowIso,
               }
             : s
         ),
         records: prev.records.map((r) =>
           r.studentId === editingStudentId
-            ? { ...r, studentName: studentName.trim(), updatedAt: nowIso }
+            ? { ...r, studentName: studentName.trim() }
             : r
         ),
       }));
@@ -934,11 +992,10 @@ export default function App() {
       hasCustomZoom:
         Boolean(studentZoom.trim()) &&
         studentZoom.trim() !== (assignedTeacher?.zoomUrl?.trim() || ""),
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: new Date().toISOString(),
     };
 
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       students: [...prev.students, newStudent],
     }));
@@ -951,6 +1008,7 @@ export default function App() {
 
   const handleEditStudent = (std) => {
     setEditingStudentId(std.id);
+    setExpandedStudentId(std.id);
     setStudentName(std.name || "");
     setStudentAge(std.age || "");
     setEditingStudentCode(std.code || "");
@@ -961,7 +1019,7 @@ export default function App() {
   };
 
   const handleDeleteStudent = (id) => {
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       students: prev.students.filter((s) => s.id !== id),
       sessions: prev.sessions.filter((sess) => sess.studentId !== id),
@@ -970,6 +1028,7 @@ export default function App() {
       messages: prev.messages.filter((m) => m.studentId !== id),
       monthlyTargets: prev.monthlyTargets.filter((t) => t.studentId !== id),
     }));
+    if (expandedStudentId === id) setExpandedStudentId(null);
     if (editingStudentId === id) resetStudentForm();
     showToast("تم حذف الطالب وسجلاته", "info");
   };
@@ -992,8 +1051,7 @@ export default function App() {
     e.preventDefault();
     const cleanMins = Math.max(0, Number(recEditDurationMins) || 0);
     const countedMins = countsTowardsHours(recEditAttendance) ? cleanMins : 0;
-    const nowIso = new Date().toISOString();
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       records: prev.records.map((r) =>
         r.id === recordId
@@ -1004,7 +1062,6 @@ export default function App() {
               topic: recEditTopic.trim() || "حصة متابعة",
               homework: recEditHomework.trim(),
               notes: recEditNotes.trim(),
-              updatedAt: nowIso,
             }
           : r
       ),
@@ -1014,7 +1071,7 @@ export default function App() {
   };
 
   const handleDeleteRecord = (recordId) => {
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       records: prev.records.filter((r) => r.id !== recordId),
     }));
@@ -1090,7 +1147,6 @@ export default function App() {
       scheduleZoom.trim() || getStudentZoomLink(std) || tch?.zoomUrl?.trim() || "";
 
     const rangeLabel = `من ${fromHour}:${fromMinute} ${fromPeriod} إلى ${toHour}:${toMinute} ${toPeriod}`;
-    const nowIso = new Date().toISOString();
 
     const newItem = {
       id: `sch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1108,11 +1164,10 @@ export default function App() {
       studentName: std?.name || "حلقة عامة",
       lesson: scheduleLesson.trim(),
       zoomUrl: zoomToUse,
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: new Date().toISOString(),
     };
 
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       schedules: [...prev.schedules, newItem],
     }));
@@ -1124,13 +1179,14 @@ export default function App() {
   };
 
   const handleAdminDeleteScheduleLesson = (id) => {
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       schedules: prev.schedules.filter((item) => item.id !== id),
     }));
     showToast("تم حذف الموعد من الجدول", "info");
   };
 
+  // Zoom / Meet session
   const startMeetingSession = ({
     actorRole,
     teacherId,
@@ -1166,18 +1222,15 @@ export default function App() {
     setLiveSession(sessionRecord);
 
     if (actorRole === "teacher" && teacherId) {
-      const nowIso = new Date().toISOString();
       const newSess = {
         id: `sess_${Date.now()}`,
         teacherId,
         studentId: studentId || "",
-        scheduledAt: nowIso,
+        scheduledAt: new Date().toISOString(),
         zoomUrl: cleanUrl,
         status: "active",
-        createdAt: nowIso,
-        updatedAt: nowIso,
       };
-      commitState((prev) => ({
+      setState((prev) => ({
         ...prev,
         sessions: [newSess, ...prev.sessions],
       }));
@@ -1196,23 +1249,21 @@ export default function App() {
     if (liveSession.actorRole === "teacher" && liveSession.teacherId) {
       const tch = getTeacherById(liveSession.teacherId);
       const std = getStudentById(liveSession.studentId);
-      const nowIso = new Date().toISOString();
       const record = {
         id: `rec_${Date.now()}`,
         teacherId: liveSession.teacherId,
         teacherName: tch?.name || "معلم",
         studentId: liveSession.studentId || "",
         studentName: std?.name || "حصة عامة",
-        date: nowIso,
+        date: new Date().toISOString(),
         durationMins: elapsedMins,
         attendance: "present",
         topic: `حصة مباشرة عبر ${liveSession.platformName || "زوم"}`,
         homework: "",
         notes: `تم إنهاء الحصة المباشرة تلقائياً (${elapsedMins} دقيقة)`,
-        createdAt: nowIso,
-        updatedAt: nowIso,
+        createdAt: new Date().toISOString(),
       };
-      commitState((prev) => ({
+      setState((prev) => ({
         ...prev,
         records: [record, ...prev.records],
       }));
@@ -1237,7 +1288,6 @@ export default function App() {
       return;
     }
 
-    const nowIso = new Date().toISOString();
     const newSession = {
       id: `sess_${Date.now()}`,
       teacherId,
@@ -1245,11 +1295,9 @@ export default function App() {
       scheduledAt: new Date(sessionDateTime).toISOString(),
       zoomUrl: zoomToUse,
       status: "upcoming",
-      createdAt: nowIso,
-      updatedAt: nowIso,
     };
 
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       sessions: [newSession, ...prev.sessions],
     }));
@@ -1269,7 +1317,6 @@ export default function App() {
 
     const mins = Math.max(0, Number(sessionDurationMins) || 0);
     const countedMins = countsTowardsHours(sessionAttendance) ? mins : 0;
-    const nowIso = new Date().toISOString();
 
     const newRecord = {
       id: `rec_${Date.now()}`,
@@ -1279,17 +1326,16 @@ export default function App() {
       studentName: std.name,
       date: sessionDateTime
         ? new Date(sessionDateTime).toISOString()
-        : nowIso,
+        : new Date().toISOString(),
       durationMins: countedMins,
       attendance: sessionAttendance,
       topic: sessionTopic.trim() || "متابعة حفظ ومراجعة",
       homework: sessionHomework.trim(),
       notes: sessionNotes.trim(),
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: new Date().toISOString(),
     };
 
-    commitState((prev) => ({
+    setState((prev) => ({
       ...prev,
       records: [newRecord, ...prev.records],
     }));
@@ -1521,22 +1567,22 @@ export default function App() {
                 {cloudStatus === "online" ? (
                   <>
                     <Cloud className="w-4 h-4 text-emerald-300" />
-                    <span>مزامنة لحظية نشطة</span>
+                    <span>محفوظ أونلاين</span>
                   </>
                 ) : cloudStatus === "saving" ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-                    <span>جاري الإرسال...</span>
+                    <span>جاري المزامنة...</span>
                   </>
                 ) : cloudStatus === "checking" ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-                    <span>جاري التحقق...</span>
+                    <span>جاري التحقق من الاتصال...</span>
                   </>
                 ) : (
                   <>
                     <HardDrive className="w-4 h-4 text-amber-300" />
-                    <span>وضع محلي</span>
+                    <span>وضع محلي (تحقق من الاتصال)</span>
                   </>
                 )}
               </div>
@@ -1544,11 +1590,22 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => syncFromCloud(false)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3.5 py-1.5 text-xs font-bold text-amber-100 border border-amber-200/20 transition"
+                title="تحديث البيانات من السحابة"
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 px-3.5 py-1.5 text-xs font-bold text-amber-100 border border-amber-200/20 transition"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>تحديث</span>
+                <span>مزامنة</span>
               </button>
+
+              {lastSyncTime && cloudStatus === "online" && (
+                <span className="hidden lg:inline text-[11px] text-emerald-200/75">
+                  آخر مزامنة:{" "}
+                  {lastSyncTime.toLocaleTimeString("ar-EG", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
+              )}
             </div>
           </div>
 
@@ -1602,7 +1659,7 @@ export default function App() {
                 href={liveSession.zoomUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] text-white px-3.5 py-2 text-xs font-bold"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3.5 py-2 text-xs font-bold transition"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>فتح نافذة الحصة</span>
@@ -1610,7 +1667,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={finishLiveSession}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 text-white px-3.5 py-2 text-xs font-bold"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-2 text-xs font-bold transition"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>إنهاء الحصة</span>
@@ -1641,13 +1698,18 @@ export default function App() {
                 </div>
 
                 <form onSubmit={handleStudentCodeLogin} className="mt-5 space-y-4">
-                  <input
-                    type="text"
-                    value={studentCodeInput}
-                    onChange={(e) => setStudentCodeInput(e.target.value)}
-                    placeholder="مثال: STD-12345"
-                    className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-4 py-3 text-sm font-semibold"
-                  />
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1.5">
+                      كود الطالب
+                    </label>
+                    <input
+                      type="text"
+                      value={studentCodeInput}
+                      onChange={(e) => setStudentCodeInput(e.target.value)}
+                      placeholder="مثال: STD-12345"
+                      className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] focus:bg-white px-4 py-3 text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#12463a] transition"
+                    />
+                  </div>
                   {authError && (
                     <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs font-semibold text-rose-700">
                       {authError}
@@ -1655,7 +1717,7 @@ export default function App() {
                   )}
                   <button
                     type="submit"
-                    className="w-full rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-3 text-sm"
+                    className="w-full rounded-xl bg-[#12463a] hover:bg-[#0b342b] active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
                   >
                     دخول
                   </button>
@@ -1718,19 +1780,24 @@ export default function App() {
                       متابعة ولي الأمر (تقارير الطالب)
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل كود ولي الأمر للاطلاع على تقارير الطالب، المستهدف الشهري، والتواصل الفوري مع الإدارة.
+                      أدخل كود ولي الأمر للاطلاع على تقارير الطالب، المستهدف الشهري، والتواصل مع الإدارة.
                     </p>
                   </div>
                 </div>
 
                 <form onSubmit={handleParentCodeLogin} className="mt-5 space-y-4">
-                  <input
-                    type="text"
-                    value={parentCodeInput}
-                    onChange={(e) => setParentCodeInput(e.target.value)}
-                    placeholder="مثال: PRT-12345"
-                    className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-4 py-3 text-sm font-semibold"
-                  />
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1.5">
+                      كود ولي الأمر
+                    </label>
+                    <input
+                      type="text"
+                      value={parentCodeInput}
+                      onChange={(e) => setParentCodeInput(e.target.value)}
+                      placeholder="مثال: PRT-12345"
+                      className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] focus:bg-white px-4 py-3 text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#12463a] transition"
+                    />
+                  </div>
                   {authError && (
                     <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs font-semibold text-rose-700">
                       {authError}
@@ -1738,7 +1805,7 @@ export default function App() {
                   )}
                   <button
                     type="submit"
-                    className="w-full rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-3 text-sm"
+                    className="w-full rounded-xl bg-[#12463a] hover:bg-[#0b342b] active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
                   >
                     عرض تقارير الطالب
                   </button>
@@ -1747,7 +1814,7 @@ export default function App() {
             ) : (
               <div className="space-y-6">
                 <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setParentTab("reports")}
@@ -1795,7 +1862,7 @@ export default function App() {
                       setLoggedInParentStudentId(null);
                       setParentCodeInput("");
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2 text-xs font-bold"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2 text-xs font-bold transition"
                   >
                     <LogOut className="w-4 h-4" />
                     <span>خروج</span>
@@ -1859,13 +1926,18 @@ export default function App() {
                 </div>
 
                 <form onSubmit={handleTeacherCodeLogin} className="mt-5 space-y-4">
-                  <input
-                    type="text"
-                    value={teacherCodeInput}
-                    onChange={(e) => setTeacherCodeInput(e.target.value)}
-                    placeholder="مثال: TCH-81093"
-                    className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-4 py-3 text-sm font-semibold"
-                  />
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1.5">
+                      كود المعلم
+                    </label>
+                    <input
+                      type="text"
+                      value={teacherCodeInput}
+                      onChange={(e) => setTeacherCodeInput(e.target.value)}
+                      placeholder="مثال: TCH-81093"
+                      className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] focus:bg-white px-4 py-3 text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#12463a] transition"
+                    />
+                  </div>
                   {authError && (
                     <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs font-semibold text-rose-700">
                       {authError}
@@ -1873,7 +1945,7 @@ export default function App() {
                   )}
                   <button
                     type="submit"
-                    className="w-full rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-3 text-sm"
+                    className="w-full rounded-xl bg-[#12463a] hover:bg-[#0b342b] active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
                   >
                     دخول
                   </button>
@@ -1891,6 +1963,9 @@ export default function App() {
                         </span>
                         <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 text-stone-700 px-3 py-1 text-xs font-mono font-semibold">
                           {loggedInTeacher.code}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-900 border border-amber-400/30 px-3 py-1 text-xs font-semibold">
+                          {loggedInTeacher.specialty || "تحفيظ وتجويد"}
                         </span>
                       </div>
                       <p className="text-xs text-stone-500 pt-1">
@@ -1917,7 +1992,7 @@ export default function App() {
                             platformName: "Zoom",
                           })
                         }
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#12463a] text-white px-4 py-2.5 text-sm font-bold"
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2.5 text-sm font-bold shadow-sm transition"
                       >
                         <Video className="w-4 h-4" />
                         <span>بدء Zoom</span>
@@ -1935,7 +2010,7 @@ export default function App() {
                               platformName: "Google Meet",
                             })
                           }
-                          className="inline-flex items-center gap-2 rounded-xl bg-amber-400 text-[#0b342b] px-4 py-2.5 text-sm font-extrabold"
+                          className="inline-flex items-center gap-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-4 py-2.5 text-sm font-extrabold shadow-sm transition"
                         >
                           <Video className="w-4 h-4" />
                           <span>بدء Meet</span>
@@ -1948,7 +2023,7 @@ export default function App() {
                           setLoggedInTeacherId(null);
                           setTeacherCodeInput("");
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 text-stone-700 px-3.5 py-2.5 text-xs font-bold"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2.5 text-xs font-bold transition"
                       >
                         <LogOut className="w-4 h-4" />
                         <span>خروج</span>
@@ -1956,14 +2031,15 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Teacher Sub-tabs */}
                   <div className="mt-5 pt-4 border-t border-stone-100 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setTeacherTab("overview")}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold ${
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
                         teacherTab === "overview"
-                          ? "bg-[#12463a] text-white"
-                          : "bg-stone-100 text-stone-700"
+                          ? "bg-[#12463a] text-white shadow-sm"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
                       }`}
                     >
                       <Users className="w-4 h-4" />
@@ -1972,10 +2048,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setTeacherTab("schedule")}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold ${
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
                         teacherTab === "schedule"
-                          ? "bg-[#12463a] text-white"
-                          : "bg-stone-100 text-stone-700"
+                          ? "bg-[#12463a] text-white shadow-sm"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
                       }`}
                     >
                       <Calendar className="w-4 h-4" />
@@ -1984,10 +2060,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setTeacherTab("targets")}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold ${
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
                         teacherTab === "targets"
-                          ? "bg-[#12463a] text-white"
-                          : "bg-stone-100 text-stone-700"
+                          ? "bg-[#12463a] text-white shadow-sm"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
                       }`}
                     >
                       <Target className="w-4 h-4" />
@@ -1995,6 +2071,7 @@ export default function App() {
                     </button>
                   </div>
 
+                  {/* Teacher Stats (Current Month) */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5">
                     <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
                       <div className="text-xs text-[#12463a] font-bold">
@@ -2045,6 +2122,9 @@ export default function App() {
                         <Target className="w-5 h-5 text-[#12463a]" />
                         <span>إضافة / تحديث تقرير المستهدف الشهري للطالب</span>
                       </h3>
+                      <p className="text-xs text-stone-500">
+                        ضع خطة ما ستقوم بفعله مع الطالب طوال الشهر (حفظ، مراجعة، أحكام تجويد...) ليظهر للطالب وولي الأمر فوراً.
+                      </p>
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
@@ -2108,7 +2188,7 @@ export default function App() {
 
                       <button
                         type="submit"
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-5 py-2.5 text-sm font-bold"
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-5 py-2.5 text-sm font-bold shadow-sm transition"
                       >
                         <Save className="w-4 h-4" />
                         <span>حفظ وإرسال المستهدف لولي الأمر</span>
@@ -2157,7 +2237,7 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteMonthlyTarget(tgt.id)}
-                                    className="inline-flex items-center gap-1 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
+                                    className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold shrink-0"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                     <span>حذف</span>
@@ -2171,6 +2251,15 @@ export default function App() {
                   </div>
                 ) : teacherTab === "schedule" ? (
                   <div className="space-y-4">
+                    <div className="bg-amber-50/90 rounded-2xl border border-amber-300/70 px-4 py-3 text-xs font-semibold text-amber-950 flex items-center justify-between gap-2">
+                      <span>
+                        جدولك مُعد بواسطة الإدارة — يمكنك عرض المواعيد والطلاب والدخول مباشرة إلى الحصة.
+                      </span>
+                      <span className="font-bold text-[#12463a] shrink-0">
+                        عرض فقط
+                      </span>
+                    </div>
+
                     {DAYS_OF_WEEK.map((dayName) => {
                       const dayLessons = state.schedules.filter(
                         (item) =>
@@ -2188,15 +2277,23 @@ export default function App() {
                           }`}
                         >
                           <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-                            <span className="text-base font-extrabold text-stone-900">
-                              {dayName}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-base font-extrabold text-stone-900">
+                                {dayName}
+                              </span>
+                              {isToday && (
+                                <span className="rounded-full bg-amber-400/20 text-amber-950 border border-amber-400/40 px-2.5 py-0.5 text-[11px] font-bold">
+                                  اليوم
+                                </span>
+                              )}
+                            </div>
                             <span className="text-xs font-semibold text-stone-500">
                               {dayLessons.length} حصص
                             </span>
                           </div>
+
                           {dayLessons.length === 0 ? (
-                            <p className="text-xs text-stone-400">
+                            <p className="text-xs text-stone-400 py-1">
                               لا توجد حصص مجدولة في يوم {dayName}.
                             </p>
                           ) : (
@@ -2225,10 +2322,14 @@ export default function App() {
                                         </span>
                                       </div>
                                       <div className="text-xs text-stone-600">
-                                        الدرس: {item.lesson}
+                                        الدرس / الموضوع:{" "}
+                                        <span className="font-semibold text-stone-800">
+                                          {item.lesson}
+                                        </span>
                                       </div>
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-2">
+
+                                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                                       {zLink && (
                                         <button
                                           type="button"
@@ -2241,7 +2342,7 @@ export default function App() {
                                               platformName: "Zoom",
                                             })
                                           }
-                                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] text-white px-3.5 py-2 text-xs font-bold"
+                                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3.5 py-2 text-xs font-bold transition"
                                         >
                                           <Video className="w-3.5 h-3.5" />
                                           <span>دخول Zoom</span>
@@ -2259,7 +2360,7 @@ export default function App() {
                                               platformName: "Google Meet",
                                             })
                                           }
-                                          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 text-[#0b342b] px-3.5 py-2 text-xs font-bold"
+                                          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-3.5 py-2 text-xs font-bold transition"
                                         >
                                           <Video className="w-3.5 h-3.5" />
                                           <span>دخول Meet</span>
@@ -2276,120 +2377,263 @@ export default function App() {
                     })}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <form
-                      onSubmit={(e) => handleScheduleSession(e, loggedInTeacher.id)}
-                      className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
-                    >
-                      <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-                        <Bell className="w-5 h-5 text-amber-600" />
-                        <span>جدولة حصة وتنبيه قبل 10 دقائق</span>
+                  <>
+                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6">
+                      <h3 className="text-base font-bold text-stone-900 mb-4 flex items-center gap-2">
+                        <Users className="w-5 h-5 text-[#12463a]" />
+                        <span>الطلاب التابعون لك</span>
                       </h3>
-                      <select
-                        value={sessionStudentId}
-                        onChange={(e) => setSessionStudentId(e.target.value)}
-                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                      >
-                        <option value="">حصة عامة / جميع طلابي</option>
-                        {state.students
-                          .filter((s) => s.teacherId === loggedInTeacher.id)
-                          .map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name} ({s.code})
-                            </option>
-                          ))}
-                      </select>
-                      <input
-                        type="datetime-local"
-                        value={sessionDateTime}
-                        onChange={(e) => setSessionDateTime(e.target.value)}
-                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                      />
-                      <button
-                        type="submit"
-                        className="w-full rounded-xl bg-amber-400 text-[#0b342b] font-extrabold py-2.5 text-sm"
-                      >
-                        حفظ موعد الحصة
-                      </button>
-                    </form>
 
-                    <form
-                      onSubmit={(e) => handleAddRecord(e, loggedInTeacher.id)}
-                      className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
-                    >
-                      <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-                        <FileText className="w-5 h-5 text-[#12463a]" />
-                        <span>تسجيل حضور، مدة، وواجب الطالب</span>
-                      </h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <select
-                          value={sessionStudentId}
-                          onChange={(e) => setSessionStudentId(e.target.value)}
-                          className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
-                        >
-                          <option value="">اختر طالباً</option>
+                      {state.students.filter((s) => s.teacherId === loggedInTeacher.id)
+                        .length === 0 ? (
+                        <p className="text-sm text-stone-500 bg-[#fbf9f5] rounded-2xl p-4 border border-stone-200/70">
+                          لا يوجد طلاب مسجلون تحت حسابك حالياً.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           {state.students
                             .filter((s) => s.teacherId === loggedInTeacher.id)
-                            .map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
-                              </option>
-                            ))}
-                        </select>
-                        <select
-                          value={sessionAttendance}
-                          onChange={(e) => setSessionAttendance(e.target.value)}
-                          className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
-                        >
-                          <option value="present">حاضر (تُحتسب الساعات)</option>
-                          <option value="absent">غائب (تُحتسب الساعات)</option>
-                          <option value="teacher_excuse">
-                            اعتذار المعلم (لا تُحتسب)
-                          </option>
-                          <option value="student_excuse">
-                            اعتذار الطالب (لا تُحتسب)
-                          </option>
-                          <option value="cancelled">ملغي (لا تُحتسب)</option>
-                        </select>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <input
-                          type="number"
-                          min="0"
-                          value={sessionDurationMins}
-                          onChange={(e) => setSessionDurationMins(e.target.value)}
-                          className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
-                        />
-                        <input
-                          type="text"
-                          value={sessionTopic}
-                          onChange={(e) => setSessionTopic(e.target.value)}
-                          placeholder="موضوع الحصة / السورة"
-                          className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
-                        />
-                      </div>
-                      <input
-                        type="text"
-                        value={sessionHomework}
-                        onChange={(e) => setSessionHomework(e.target.value)}
-                        placeholder="الواجب المطلوب"
-                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                      />
-                      <input
-                        type="text"
-                        value={sessionNotes}
-                        onChange={(e) => setSessionNotes(e.target.value)}
-                        placeholder="ملاحظات للمتابعة"
-                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                      />
-                      <button
-                        type="submit"
-                        className="w-full rounded-xl bg-[#12463a] text-white font-bold py-2.5 text-sm"
+                            .map((std) => {
+                              const zLink =
+                                getStudentZoomLink(std) || loggedInTeacher.zoomUrl;
+                              const mLink = loggedInTeacher.meetUrl;
+                              return (
+                                <div
+                                  key={std.id}
+                                  className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 flex flex-col justify-between gap-3"
+                                >
+                                  <div>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-bold text-stone-900">
+                                        {std.name}
+                                      </span>
+                                      <span className="text-xs font-mono bg-white border border-stone-200 rounded-lg px-2.5 py-1 text-stone-700">
+                                        {std.code}
+                                      </span>
+                                    </div>
+                                    <p className="text-xs text-stone-500 mt-1">
+                                      كود ولي الأمر:{" "}
+                                      <span className="font-mono font-semibold text-stone-700">
+                                        {std.parentCode || "—"}
+                                      </span>
+                                    </p>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-200/70">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        startMeetingSession({
+                                          actorRole: "teacher",
+                                          teacherId: loggedInTeacher.id,
+                                          studentId: std.id,
+                                          meetingUrl: zLink,
+                                          platformName: "Zoom",
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3 py-2 text-xs font-bold transition"
+                                    >
+                                      <Video className="w-3.5 h-3.5" />
+                                      <span>Zoom</span>
+                                    </button>
+                                    {mLink && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          startMeetingSession({
+                                            actorRole: "teacher",
+                                            teacherId: loggedInTeacher.id,
+                                            studentId: std.id,
+                                            meetingUrl: mLink,
+                                            platformName: "Google Meet",
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-3 py-2 text-xs font-bold transition"
+                                      >
+                                        <Video className="w-3.5 h-3.5" />
+                                        <span>Meet</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleShareReport(std)}
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-stone-100 border border-stone-300 text-stone-700 px-3 py-2 text-xs font-bold transition"
+                                    >
+                                      <Share2 className="w-3.5 h-3.5" />
+                                      <span>مشاركة التقرير</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      <form
+                        onSubmit={(e) => handleScheduleSession(e, loggedInTeacher.id)}
+                        className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
                       >
-                        حفظ السجل والتقرير
-                      </button>
-                    </form>
-                  </div>
+                        <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                          <Bell className="w-5 h-5 text-amber-600" />
+                          <span>جدولة حصة وتنبيه قبل 10 دقائق</span>
+                        </h3>
+
+                        <div>
+                          <label className="block text-xs font-bold text-stone-700 mb-1">
+                            اختر الطالب
+                          </label>
+                          <select
+                            value={sessionStudentId}
+                            onChange={(e) => setSessionStudentId(e.target.value)}
+                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                          >
+                            <option value="">حصة عامة / جميع طلابي</option>
+                            {state.students
+                              .filter((s) => s.teacherId === loggedInTeacher.id)
+                              .map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name} ({s.code})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-stone-700 mb-1">
+                            موعد الحصة
+                          </label>
+                          <input
+                            type="datetime-local"
+                            value={sessionDateTime}
+                            onChange={(e) => setSessionDateTime(e.target.value)}
+                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          className="w-full rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] font-extrabold py-2.5 text-sm shadow-sm transition"
+                        >
+                          حفظ موعد الحصة
+                        </button>
+                      </form>
+
+                      <form
+                        onSubmit={(e) => handleAddRecord(e, loggedInTeacher.id)}
+                        className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
+                      >
+                        <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                          <FileText className="w-5 h-5 text-[#12463a]" />
+                          <span>تسجيل حضور، مدة، وواجب الطالب</span>
+                        </h3>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              الطالب
+                            </label>
+                            <select
+                              value={sessionStudentId}
+                              onChange={(e) => setSessionStudentId(e.target.value)}
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
+                            >
+                              <option value="">اختر طالباً</option>
+                              {state.students
+                                .filter((s) => s.teacherId === loggedInTeacher.id)
+                                .map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.name}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              الحضور
+                            </label>
+                            <select
+                              value={sessionAttendance}
+                              onChange={(e) => setSessionAttendance(e.target.value)}
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
+                            >
+                              <option value="present">حاضر (تُحتسب الساعات)</option>
+                              <option value="absent">غائب (تُحتسب الساعات)</option>
+                              <option value="teacher_excuse">
+                                اعتذار المعلم (لا تُحتسب)
+                              </option>
+                              <option value="student_excuse">
+                                اعتذار الطالب (لا تُحتسب)
+                              </option>
+                              <option value="cancelled">ملغي (لا تُحتسب)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              مدة الحصة (بالدقائق)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={sessionDurationMins}
+                              onChange={(e) => setSessionDurationMins(e.target.value)}
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              موضوع الحصة / السورة
+                            </label>
+                            <input
+                              type="text"
+                              value={sessionTopic}
+                              onChange={(e) => setSessionTopic(e.target.value)}
+                              placeholder="مثال: سورة الملك (1 - 10)"
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-stone-700 mb-1">
+                            الواجب المطلوب
+                          </label>
+                          <input
+                            type="text"
+                            value={sessionHomework}
+                            onChange={(e) => setSessionHomework(e.target.value)}
+                            placeholder="مثال: حفظ الوجه الثاني + مراجعة"
+                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-stone-700 mb-1">
+                            ملاحظات للمتابعة
+                          </label>
+                          <input
+                            type="text"
+                            value={sessionNotes}
+                            onChange={(e) => setSessionNotes(e.target.value)}
+                            placeholder="ملاحظات التجويد أو الأداء..."
+                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          className="w-full rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-2.5 text-sm shadow-sm transition"
+                        >
+                          حفظ السجل والتقرير
+                        </button>
+                      </form>
+                    </div>
+                  </>
                 )}
               </div>
             )}
@@ -2402,7 +2646,7 @@ export default function App() {
             {!adminUnlocked ? (
               <div className="max-w-md mx-auto bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 sm:p-8">
                 <div className="flex items-center gap-3 mb-4">
-                  <div className="w-11 h-11 rounded-2xl bg-[#12463a] text-amber-300 flex items-center justify-center">
+                  <div className="w-11 h-11 rounded-2xl bg-[#12463a] text-amber-300 flex items-center justify-center shadow-sm">
                     <KeyRound className="w-5 h-5" />
                   </div>
                   <div>
@@ -2410,18 +2654,24 @@ export default function App() {
                       دخول الإدارة
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل كلمة مرور الإدارة لإدارة المنصة والشات.
+                      أدخل كلمة مرور الإدارة لإدارة المعلمين والطلاب والجداول والشات.
                     </p>
                   </div>
                 </div>
+
                 <form onSubmit={handleAdminLogin} className="space-y-4">
-                  <input
-                    type="password"
-                    value={adminPassInput}
-                    onChange={(e) => setAdminPassInput(e.target.value)}
-                    placeholder="أدخل كلمة مرور الإدارة"
-                    className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-4 py-3 text-sm"
-                  />
+                  <div>
+                    <label className="block text-xs font-bold text-stone-700 mb-1.5">
+                      كلمة المرور
+                    </label>
+                    <input
+                      type="password"
+                      value={adminPassInput}
+                      onChange={(e) => setAdminPassInput(e.target.value)}
+                      placeholder="أدخل كلمة مرور الإدارة"
+                      className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] focus:bg-white px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                    />
+                  </div>
                   {adminPassError && (
                     <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs font-semibold text-rose-700">
                       {adminPassError}
@@ -2429,7 +2679,7 @@ export default function App() {
                   )}
                   <button
                     type="submit"
-                    className="w-full rounded-xl bg-[#12463a] text-white font-bold py-3 text-sm"
+                    className="w-full rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-3 text-sm shadow-sm transition"
                   >
                     دخول لوحة الإدارة
                   </button>
@@ -2442,10 +2692,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setAdminTab("dashboard")}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold ${
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
                         adminTab === "dashboard"
                           ? "bg-[#12463a] text-white"
-                          : "bg-stone-100 text-stone-700"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
                       }`}
                     >
                       <ShieldCheck className="w-4 h-4" />
@@ -2454,10 +2704,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setAdminTab("chats")}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold ${
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
                         adminTab === "chats"
                           ? "bg-[#12463a] text-white"
-                          : "bg-stone-100 text-stone-700"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
                       }`}
                     >
                       <MessageSquare className="w-4 h-4" />
@@ -2473,13 +2723,13 @@ export default function App() {
                         value={adminSearch}
                         onChange={(e) => setAdminSearch(e.target.value)}
                         placeholder="بحث بالاسم أو الكود..."
-                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] pr-9 pl-3 py-2 text-xs font-medium"
+                        className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] pr-9 pl-3 py-2 text-xs font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#12463a]"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => setAdminUnlocked(false)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 text-stone-700 px-3.5 py-2 text-xs font-bold"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2 text-xs font-bold transition"
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       <span>قفل</span>
@@ -2492,7 +2742,7 @@ export default function App() {
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
                         <MessageSquare className="w-5 h-5 text-[#12463a]" />
-                        <span>شات الإدارة مع أولياء الأمور (لحظي)</span>
+                        <span>شات الإدارة مع أولياء الأمور</span>
                       </h3>
                       <select
                         value={adminChatStudentId}
@@ -2537,70 +2787,103 @@ export default function App() {
                   </div>
                 ) : (
                   <>
-                    {/* Teacher & Student Forms */}
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                       <form
                         onSubmit={handleSaveTeacher}
                         className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
                       >
                         <div className="flex items-center justify-between">
-                          <h3 className="text-base font-bold text-stone-900">
-                            {editingTeacherId
-                              ? "تعديل بيانات معلم"
-                              : "إضافة معلم جديد"}
+                          <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                            <UserCheck className="w-5 h-5 text-[#12463a]" />
+                            <span>
+                              {editingTeacherId
+                                ? "تعديل بيانات معلم"
+                                : "إضافة معلم جديد"}
+                            </span>
                           </h3>
                           {editingTeacherId && (
                             <button
                               type="button"
                               onClick={resetTeacherForm}
-                              className="text-xs font-bold text-stone-500"
+                              className="text-xs font-bold text-stone-500 hover:text-stone-800"
                             >
                               إلغاء التعديل
                             </button>
                           )}
                         </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <input
-                            type="text"
-                            value={teacherName}
-                            onChange={(e) => setTeacherName(e.target.value)}
-                            placeholder="اسم المعلم *"
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
-                          <input
-                            type="text"
-                            value={teacherSpecialty}
-                            onChange={(e) => setTeacherSpecialty(e.target.value)}
-                            placeholder="التخصص"
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              اسم المعلم *
+                            </label>
+                            <input
+                              type="text"
+                              value={teacherName}
+                              onChange={(e) => setTeacherName(e.target.value)}
+                              placeholder="مثال: الشيخ أحمد محمود"
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              التخصص
+                            </label>
+                            <input
+                              type="text"
+                              value={teacherSpecialty}
+                              onChange={(e) => setTeacherSpecialty(e.target.value)}
+                              placeholder="تحفيظ وتجويد"
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            />
+                          </div>
                         </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <input
-                            type="text"
-                            value={teacherPhone}
-                            onChange={(e) => setTeacherPhone(e.target.value)}
-                            placeholder="رقم الهاتف"
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
-                          <input
-                            type="url"
-                            value={teacherZoom}
-                            onChange={(e) => setTeacherZoom(e.target.value)}
-                            placeholder="رابط Zoom الثابت"
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
-                          <input
-                            type="url"
-                            value={teacherMeet}
-                            onChange={(e) => setTeacherMeet(e.target.value)}
-                            placeholder="رابط Google Meet الثابت"
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              رقم الهاتف
+                            </label>
+                            <input
+                              type="text"
+                              value={teacherPhone}
+                              onChange={(e) => setTeacherPhone(e.target.value)}
+                              placeholder="01xxxxxxxxx"
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              رابط Zoom الثابت
+                            </label>
+                            <input
+                              type="url"
+                              value={teacherZoom}
+                              onChange={(e) => setTeacherZoom(e.target.value)}
+                              placeholder="https://zoom.us/j/..."
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              رابط Google Meet الثابت
+                            </label>
+                            <input
+                              type="url"
+                              value={teacherMeet}
+                              onChange={(e) => setTeacherMeet(e.target.value)}
+                              placeholder="https://meet.google.com/..."
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            />
+                          </div>
                         </div>
+
                         <button
                           type="submit"
-                          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#12463a] text-white font-bold py-2.5 text-sm"
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-2.5 text-sm shadow-sm transition"
                         >
                           <Plus className="w-4 h-4" />
                           <span>
@@ -2616,65 +2899,139 @@ export default function App() {
                         className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
                       >
                         <div className="flex items-center justify-between">
-                          <h3 className="text-base font-bold text-stone-900">
-                            {editingStudentId
-                              ? "تعديل بيانات طالب"
-                              : "إضافة طالب جديد"}
+                          <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                            <GraduationCap className="w-5 h-5 text-amber-700" />
+                            <span>
+                              {editingStudentId
+                                ? "تعديل بيانات طالب"
+                                : "إضافة طالب جديد"}
+                            </span>
                           </h3>
                           {editingStudentId && (
                             <button
                               type="button"
                               onClick={resetStudentForm}
-                              className="text-xs font-bold text-stone-500"
+                              className="text-xs font-bold text-stone-500 hover:text-stone-800"
                             >
                               إلغاء التعديل
                             </button>
                           )}
                         </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              اسم الطالب *
+                            </label>
+                            <input
+                              type="text"
+                              value={studentName}
+                              onChange={(e) => setStudentName(e.target.value)}
+                              placeholder="مثال: يوسف محمد"
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              العمر
+                            </label>
+                            <input
+                              type="text"
+                              value={studentAge}
+                              onChange={(e) => setStudentAge(e.target.value)}
+                              placeholder="مثال: 10 سنوات"
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        {editingStudentId && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-xs font-bold text-stone-700 mb-1">
+                                كود الطالب
+                              </label>
+                              <input
+                                type="text"
+                                value={editingStudentCode}
+                                onChange={(e) =>
+                                  setEditingStudentCode(e.target.value)
+                                }
+                                className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2 text-xs font-mono font-bold"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-bold text-stone-700 mb-1">
+                                كود ولي الأمر
+                              </label>
+                              <input
+                                type="text"
+                                value={editingParentCode}
+                                onChange={(e) =>
+                                  setEditingParentCode(e.target.value)
+                                }
+                                className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2 text-xs font-mono font-bold"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-xs font-bold text-stone-700 mb-1">
+                            المعلم المسؤول
+                          </label>
+                          <select
+                            value={studentTeacherId}
+                            onChange={(e) => {
+                              setStudentTeacherId(e.target.value);
+                              setStudentZoomCustom(false);
+                            }}
+                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                          >
+                            <option value="">اختر المعلم</option>
+                            {state.teachers.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name} ({t.code})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-xs font-bold text-stone-700">
+                              رابط الزوم الثابت للطالب
+                            </label>
+                            {studentTeacherId && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const tch = getTeacherById(studentTeacherId);
+                                  setStudentZoom(tch?.zoomUrl || "");
+                                  setStudentZoomCustom(false);
+                                }}
+                                className="text-[11px] font-bold text-[#12463a] hover:underline"
+                              >
+                                مزامنة مع رابط المعلم
+                              </button>
+                            )}
+                          </div>
                           <input
-                            type="text"
-                            value={studentName}
-                            onChange={(e) => setStudentName(e.target.value)}
-                            placeholder="اسم الطالب *"
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
-                          <input
-                            type="text"
-                            value={studentAge}
-                            onChange={(e) => setStudentAge(e.target.value)}
-                            placeholder="العمر"
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            type="url"
+                            value={studentZoom}
+                            onChange={(e) => {
+                              setStudentZoom(e.target.value);
+                              setStudentZoomCustom(true);
+                            }}
+                            placeholder="يُضاف تلقائياً من رابط المعلم الثابت..."
+                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                           />
                         </div>
-                        <select
-                          value={studentTeacherId}
-                          onChange={(e) => {
-                            setStudentTeacherId(e.target.value);
-                            setStudentZoomCustom(false);
-                          }}
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                        >
-                          <option value="">اختر المعلم</option>
-                          {state.teachers.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name} ({t.code})
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="url"
-                          value={studentZoom}
-                          onChange={(e) => {
-                            setStudentZoom(e.target.value);
-                            setStudentZoomCustom(true);
-                          }}
-                          placeholder="رابط الزوم الثابت للطالب"
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                        />
+
                         <button
                           type="submit"
-                          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 text-[#0b342b] font-extrabold py-2.5 text-sm"
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] font-extrabold py-2.5 text-sm shadow-sm transition"
                         >
                           <Plus className="w-4 h-4" />
                           <span>
@@ -2689,10 +3046,16 @@ export default function App() {
                     {/* Monthly Archive */}
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
                       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-stone-100 pb-3">
-                        <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
-                          <Archive className="w-5 h-5 text-[#12463a]" />
-                          <span>أرشيف الساعات الشهري</span>
-                        </h3>
+                        <div>
+                          <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
+                            <Archive className="w-5 h-5 text-[#12463a]" />
+                            <span>أرشيف الساعات الشهري (شهر بشهر)</span>
+                          </h3>
+                          <p className="text-xs text-stone-500 mt-0.5">
+                            يُحسب الحضور والغياب فقط في الساعات، وتُحفظ الأشهر المؤرشفة حتى يوم 6 من الشهر التالي.
+                          </p>
+                        </div>
+
                         <div className="flex flex-wrap items-center gap-2">
                           <input
                             type="month"
@@ -2703,398 +3066,635 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => handleArchiveMonth(archiveMonthKey)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] text-white px-4 py-2 text-xs font-bold"
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2 text-xs font-bold transition"
                           >
                             <Archive className="w-3.5 h-3.5" />
-                            <span>أرشفة الشهر</span>
+                            <span>أرشفة الشهر وتصفير العداد</span>
                           </button>
                         </div>
                       </div>
-                      {state.monthlyArchives.map((arch) => (
-                        <div
-                          key={arch.id}
-                          className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 flex items-center justify-between"
-                        >
-                          <div className="text-sm font-bold text-[#12463a]">
-                            {formatMonthKeyArabic(arch.monthKey)}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteArchive(arch.id)}
-                            className="rounded-xl bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1 text-xs font-bold"
-                          >
-                            حذف
-                          </button>
+
+                      {state.monthlyArchives.length === 0 ? (
+                        <p className="text-xs text-stone-400 py-2">
+                          لا توجد أشهر مؤرشفة حالياً.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {state.monthlyArchives.map((arch) => {
+                            const deadline = getNextMonthGraceDeadline(
+                              arch.monthKey
+                            );
+                            return (
+                              <div
+                                key={arch.id}
+                                className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 space-y-3"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div>
+                                    <div className="font-extrabold text-sm text-[#12463a]">
+                                      {formatMonthKeyArabic(arch.monthKey)}
+                                    </div>
+                                    {deadline && (
+                                      <div className="text-[11px] text-amber-900">
+                                        حذف تلقائي:{" "}
+                                        {deadline.toLocaleDateString("ar-EG")}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteArchive(arch.id)}
+                                    className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1 text-xs font-bold"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>حذف</span>
+                                  </button>
+                                </div>
+
+                                <div className="space-y-1.5 text-xs">
+                                  {(arch.breakdown || []).map((row) => (
+                                    <div
+                                      key={row.teacherId}
+                                      className="flex items-center justify-between rounded-xl bg-white border border-stone-200/70 px-3 py-2"
+                                    >
+                                      <span className="font-bold text-stone-800">
+                                        {row.teacherName}
+                                      </span>
+                                      <span className="font-bold text-[#12463a]">
+                                        {formatDuration(row.totalMins)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                      ))}
+                      )}
                     </div>
 
-                    {/* Schedule Control */}
-                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
-                      <h3 className="text-base font-extrabold text-stone-900">
-                        إدارة جداول المعلمين
-                      </h3>
+                    {/* Admin Schedule Control Panel */}
+                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-5">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-stone-100 pb-3">
+                        <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
+                          <Calendar className="w-5 h-5 text-[#12463a]" />
+                          <span>إدارة جداول المعلمين (تحكم كامل للإدارة فقط)</span>
+                        </h3>
+                      </div>
+
                       <form
                         onSubmit={handleAdminAddScheduleLesson}
                         className="space-y-4"
                       >
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              اختر المعلم *
+                            </label>
+                            <select
+                              value={adminScheduleTeacherId}
+                              onChange={(e) => {
+                                setAdminScheduleTeacherId(e.target.value);
+                                setScheduleStudentId("");
+                              }}
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm font-semibold"
+                            >
+                              <option value="">اختر المعلم</option>
+                              {state.teachers.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name} ({t.code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              اليوم
+                            </label>
+                            <select
+                              value={scheduleDay}
+                              onChange={(e) => setScheduleDay(e.target.value)}
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            >
+                              {DAYS_OF_WEEK.map((d) => (
+                                <option key={d} value={d}>
+                                  {d} {d === todayArabicName ? "(اليوم)" : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              الطالب
+                            </label>
+                            <select
+                              value={scheduleStudentId}
+                              onChange={(e) => setScheduleStudentId(e.target.value)}
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            >
+                              <option value="">حلقة عامة / كل الطلاب</option>
+                              {state.students
+                                .filter(
+                                  (s) =>
+                                    !adminScheduleTeacherId ||
+                                    s.teacherId === adminScheduleTeacherId
+                                )
+                                .map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.name} ({s.code})
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
+                            <label className="block text-xs font-extrabold text-[#12463a]">
+                              من الساعة (12 ساعة)
+                            </label>
+                            <div className="grid grid-cols-3 gap-2">
+                              <select
+                                value={fromHour}
+                                onChange={(e) => setFromHour(e.target.value)}
+                                className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                              >
+                                {HOURS_12.map((h) => (
+                                  <option key={h} value={h}>
+                                    {h}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                value={fromMinute}
+                                onChange={(e) => setFromMinute(e.target.value)}
+                                className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                              >
+                                {MINUTES_LIST.map((m) => (
+                                  <option key={m} value={m}>
+                                    {m}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                value={fromPeriod}
+                                onChange={(e) => setFromPeriod(e.target.value)}
+                                className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-bold text-[#12463a]"
+                              >
+                                <option value="ص">ص</option>
+                                <option value="م">م</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
+                            <label className="block text-xs font-extrabold text-amber-900">
+                              إلى الساعة (12 ساعة)
+                            </label>
+                            <div className="grid grid-cols-3 gap-2">
+                              <select
+                                value={toHour}
+                                onChange={(e) => setToHour(e.target.value)}
+                                className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                              >
+                                {HOURS_12.map((h) => (
+                                  <option key={h} value={h}>
+                                    {h}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                value={toMinute}
+                                onChange={(e) => setToMinute(e.target.value)}
+                                className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-mono font-bold"
+                              >
+                                {MINUTES_LIST.map((m) => (
+                                  <option key={m} value={m}>
+                                    {m}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                value={toPeriod}
+                                onChange={(e) => setToPeriod(e.target.value)}
+                                className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm font-bold text-amber-900"
+                              >
+                                <option value="ص">ص</option>
+                                <option value="م">م</option>
+                              </select>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              الدرس / السورة / الموضوع *
+                            </label>
+                            <input
+                              type="text"
+                              value={scheduleLesson}
+                              onChange={(e) => setScheduleLesson(e.target.value)}
+                              placeholder="مثال: سورة البقرة (1 - 15)"
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              رابط الزوم (اختياري)
+                            </label>
+                            <input
+                              type="url"
+                              value={scheduleZoom}
+                              onChange={(e) => setScheduleZoom(e.target.value)}
+                              placeholder="https://zoom.us/j/..."
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white font-bold py-2.5 text-sm shadow-sm transition"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>إضافة الموعد لجدول المعلم</span>
+                        </button>
+                      </form>
+
+                      <div className="pt-4 border-t border-stone-100 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                          <span className="text-xs font-extrabold text-stone-800">
+                            المواعيد المضافة ({adminFilteredSchedules.length})
+                          </span>
                           <select
-                            value={adminScheduleTeacherId}
+                            value={adminScheduleFilterTeacherId}
                             onChange={(e) =>
-                              setAdminScheduleTeacherId(e.target.value)
+                              setAdminScheduleFilterTeacherId(e.target.value)
                             }
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-1.5 text-xs font-bold"
                           >
-                            <option value="">اختر المعلم</option>
+                            <option value="">كل المعلمين</option>
                             {state.teachers.map((t) => (
                               <option key={t.id} value={t.id}>
                                 {t.name}
                               </option>
                             ))}
                           </select>
-                          <select
-                            value={scheduleDay}
-                            onChange={(e) => setScheduleDay(e.target.value)}
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          >
-                            {DAYS_OF_WEEK.map((d) => (
-                              <option key={d} value={d}>
-                                {d}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            value={scheduleStudentId}
-                            onChange={(e) => setScheduleStudentId(e.target.value)}
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          >
-                            <option value="">حلقة عامة</option>
-                            {state.students.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
-                              </option>
-                            ))}
-                          </select>
                         </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                          <div className="grid grid-cols-3 gap-2">
-                            <select
-                              value={fromHour}
-                              onChange={(e) => setFromHour(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm"
+
+                        {adminFilteredSchedules.map((item) => {
+                          const tch = getTeacherById(item.teacherId);
+                          return (
+                            <div
+                              key={item.id}
+                              className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
                             >
-                              {HOURS_12.map((h) => (
-                                <option key={h} value={h}>
-                                  {h}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={fromMinute}
-                              onChange={(e) => setFromMinute(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm"
-                            >
-                              {MINUTES_LIST.map((m) => (
-                                <option key={m} value={m}>
-                                  {m}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={fromPeriod}
-                              onChange={(e) => setFromPeriod(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm"
-                            >
-                              <option value="ص">ص</option>
-                              <option value="م">م</option>
-                            </select>
-                          </div>
-                          <div className="grid grid-cols-3 gap-2">
-                            <select
-                              value={toHour}
-                              onChange={(e) => setToHour(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm"
-                            >
-                              {HOURS_12.map((h) => (
-                                <option key={h} value={h}>
-                                  {h}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={toMinute}
-                              onChange={(e) => setToMinute(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm"
-                            >
-                              {MINUTES_LIST.map((m) => (
-                                <option key={m} value={m}>
-                                  {m}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={toPeriod}
-                              onChange={(e) => setToPeriod(e.target.value)}
-                              className="rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm"
-                            >
-                              <option value="ص">ص</option>
-                              <option value="م">م</option>
-                            </select>
-                          </div>
-                        </div>
-                        <input
-                          type="text"
-                          value={scheduleLesson}
-                          onChange={(e) => setScheduleLesson(e.target.value)}
-                          placeholder="الدرس / السورة *"
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                        />
-                        <button
-                          type="submit"
-                          className="w-full rounded-xl bg-[#12463a] text-white font-bold py-2.5 text-sm"
-                        >
-                          إضافة الموعد لجدول المعلم
-                        </button>
-                      </form>
-                      <div className="space-y-2">
-                        {adminFilteredSchedules.map((item) => (
-                          <div
-                            key={item.id}
-                            className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3 flex items-center justify-between text-xs"
-                          >
-                            <span>
-                              {item.day} • {format12hRange(item)} •{" "}
-                              {item.teacherName} • {item.lesson}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleAdminDeleteScheduleLesson(item.id)
-                              }
-                              className="text-rose-700 font-bold"
-                            >
-                              حذف
-                            </button>
-                          </div>
-                        ))}
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="rounded-lg bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-xs font-bold">
+                                    {item.day}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-amber-950">
+                                    <Clock className="w-3 h-3 text-amber-600" />
+                                    {format12hRange(item)}
+                                  </span>
+                                  <span className="text-xs font-bold text-stone-900">
+                                    المعلم: {tch?.name || item.teacherName}
+                                  </span>
+                                </div>
+                                <div className="text-xs text-stone-600">
+                                  الطالب: {item.studentName || "حلقة عامة"} •
+                                  الدرس: {item.lesson}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAdminDeleteScheduleLesson(item.id)
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>حذف</span>
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
 
                     {/* Teachers Roster */}
-                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
-                      <h3 className="text-base font-bold text-stone-900">
-                        المعلمون وساعات الشهر الحالي
+                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
+                      <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                        <Clock className="w-5 h-5 text-[#12463a]" />
+                        <span>
+                          المعلمون وساعات الشهر الحالي (
+                          {formatMonthKeyArabic(currentMonthKey)})
+                        </span>
                       </h3>
-                      {filteredTeachers.map((tch) => {
-                        const isExpanded = expandedTeacherId === tch.id;
-                        const totalMins = getTeacherMinutesTotal(tch.id);
-                        return (
-                          <div
-                            key={tch.id}
-                            className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 space-y-2"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedTeacherId(isExpanded ? null : tch.id)
-                                }
-                                className="flex items-center gap-2 font-bold text-stone-900 text-sm"
-                              >
-                                <span>{tch.name}</span>
-                                <span className="text-xs text-[#12463a]">
-                                  ({formatDuration(totalMins)})
-                                </span>
-                                {isExpanded ? (
-                                  <ChevronUp className="w-4 h-4" />
-                                ) : (
-                                  <ChevronDown className="w-4 h-4" />
-                                )}
-                              </button>
-                              <div className="flex items-center gap-2">
+
+                      <div className="space-y-3">
+                        {filteredTeachers.map((tch) => {
+                          const isExpanded = expandedTeacherId === tch.id;
+                          const assignedStudents = state.students.filter(
+                            (s) => s.teacherId === tch.id
+                          );
+                          const totalMins = getTeacherMinutesTotal(tch.id);
+                          return (
+                            <div
+                              key={tch.id}
+                              className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] overflow-hidden"
+                            >
+                              <div className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                                 <button
                                   type="button"
-                                  onClick={() => copyToClipboard(tch.code)}
-                                  className="rounded-xl bg-white border px-3 py-1 text-xs font-mono font-bold inline-flex items-center gap-1"
+                                  onClick={() =>
+                                    setExpandedTeacherId(
+                                      isExpanded ? null : tch.id
+                                    )
+                                  }
+                                  className="flex items-center gap-3 text-right flex-1"
                                 >
-                                  {copiedCode === tch.code ? (
-                                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                  <span>{tch.code}</span>
+                                  <div className="w-10 h-10 rounded-xl bg-[#12463a]/10 text-[#12463a] flex items-center justify-center font-bold shrink-0">
+                                    {tch.name?.charAt(0) || "م"}
+                                  </div>
+                                  <div className="space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-bold text-stone-900">
+                                        {tch.name}
+                                      </span>
+                                      <span className="inline-flex items-center gap-1 rounded-full bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-[#12463a]">
+                                        <Clock className="w-3 h-3 text-amber-600" />
+                                        {(totalMins / 60).toFixed(1)} ساعة (
+                                        {totalMins} د)
+                                      </span>
+                                      {isExpanded ? (
+                                        <ChevronUp className="w-4 h-4 text-stone-400" />
+                                      ) : (
+                                        <ChevronDown className="w-4 h-4 text-stone-400" />
+                                      )}
+                                    </div>
+                                    <div className="text-xs text-stone-500">
+                                      الطلاب: {assignedStudents.length} •
+                                      التخصص: {tch.specialty}
+                                    </div>
+                                  </div>
                                 </button>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => copyToClipboard(tch.code)}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-stone-300 px-3 py-1.5 text-xs font-mono font-bold text-stone-800"
+                                  >
+                                    {copiedCode === tch.code ? (
+                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5 text-stone-500" />
+                                    )}
+                                    <span>{tch.code}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleEditTeacher(tch)}
+                                    className="inline-flex items-center gap-1 rounded-xl bg-amber-400/20 text-amber-950 border border-amber-400/40 px-3 py-1.5 text-xs font-bold"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    <span>تعديل</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteTeacher(tch.id)}
+                                    className="inline-flex items-center gap-1 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>حذف</span>
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isExpanded && (
+                                <div className="px-4 pb-4 pt-2 border-t border-stone-200/80 bg-white text-xs space-y-1">
+                                  <div>
+                                    <span className="text-stone-500">
+                                      رابط Zoom:{" "}
+                                    </span>
+                                    <span className="font-mono text-[#12463a] break-all">
+                                      {tch.zoomUrl || "غير محدد"}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-stone-500">
+                                      رابط Google Meet:{" "}
+                                    </span>
+                                    <span className="font-mono text-amber-900 break-all">
+                                      {tch.meetUrl || "غير محدد"}
+                                    </span>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Students Roster */}
+                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
+                      <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                        <GraduationCap className="w-5 h-5 text-amber-700" />
+                        <span>الطلاب</span>
+                      </h3>
+                      <div className="space-y-3">
+                        {filteredStudents.map((std) => {
+                          const tch = getTeacherById(std.teacherId);
+                          return (
+                            <div
+                              key={std.id}
+                              className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                            >
+                              <div>
+                                <div className="font-bold text-stone-900">
+                                  {std.name}
+                                </div>
+                                <div className="text-xs text-stone-500 mt-0.5">
+                                  المعلم: {tch?.name || "غير محدد"} • طالب:{" "}
+                                  <span className="font-mono">{std.code}</span> •
+                                  ولي أمر:{" "}
+                                  <span className="font-mono">
+                                    {std.parentCode || "—"}
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => handleEditTeacher(tch)}
-                                  className="rounded-xl bg-amber-400/20 px-3 py-1 text-xs font-bold inline-flex items-center gap-1"
+                                  onClick={() => handleEditStudent(std)}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-amber-400/20 text-amber-950 border border-amber-400/40 px-3 py-1.5 text-xs font-bold"
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
                                   <span>تعديل</span>
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteTeacher(tch.id)}
-                                  className="rounded-xl bg-rose-50 text-rose-700 px-3 py-1 text-xs font-bold"
+                                  onClick={() => handleDeleteStudent(std.id)}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
                                 >
-                                  حذف
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>حذف</span>
                                 </button>
                               </div>
                             </div>
-                            {isExpanded && (
-                              <div className="text-xs text-stone-600 bg-white rounded-xl p-3 border">
-                                Zoom: {tch.zoomUrl || "—"} | Meet:{" "}
-                                {tch.meetUrl || "—"}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
 
-                    {/* Students Roster */}
-                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
-                      <h3 className="text-base font-bold text-stone-900">
-                        الطلاب
-                      </h3>
-                      {filteredStudents.map((std) => (
-                        <div
-                          key={std.id}
-                          className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 flex flex-wrap items-center justify-between gap-2 text-xs"
-                        >
-                          <div>
-                            <span className="font-bold text-sm text-stone-900">
-                              {std.name}
-                            </span>{" "}
-                            • طالب:{" "}
-                            <span className="font-mono">{std.code}</span> • ولي
-                            أمر:{" "}
-                            <span className="font-mono">
-                              {std.parentCode || "—"}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleEditStudent(std)}
-                              className="rounded-xl bg-amber-400/20 px-3 py-1 font-bold"
-                            >
-                              تعديل
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteStudent(std.id)}
-                              className="rounded-xl bg-rose-50 text-rose-700 px-3 py-1 font-bold"
-                            >
-                              حذف
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Records */}
-                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h3 className="text-base font-bold text-stone-900">
-                          سجلات الحصص والساعات
+                    {/* Admin Records & Hours Management */}
+                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-stone-100 pb-3">
+                        <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                          <FileText className="w-5 h-5 text-[#12463a]" />
+                          <span>سجلات الحصص والساعات</span>
                         </h3>
                         <input
                           type="text"
                           value={adminRecordFilter}
                           onChange={(e) => setAdminRecordFilter(e.target.value)}
                           placeholder="فلترة..."
-                          className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-1.5 text-xs"
+                          className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-1.5 text-xs font-medium sm:w-64"
                         />
                       </div>
-                      {adminFilteredRecords.map((rec) => {
-                        const isEditingThis = editingRecordId === rec.id;
-                        return (
-                          <div
-                            key={rec.id}
-                            className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-3.5 text-xs space-y-2"
-                          >
-                            {isEditingThis ? (
-                              <form
-                                onSubmit={(e) =>
-                                  handleSaveRecordEdit(e, rec.id)
-                                }
-                                className="flex flex-wrap items-center gap-2"
-                              >
-                                <input
-                                  type="number"
-                                  min="0"
-                                  value={recEditDurationMins}
-                                  onChange={(e) =>
-                                    setRecEditDurationMins(e.target.value)
+
+                      <div className="space-y-3">
+                        {adminFilteredRecords.map((rec) => {
+                          const isEditingThis = editingRecordId === rec.id;
+                          const tchName =
+                            getTeacherById(rec.teacherId)?.name ||
+                            rec.teacherName ||
+                            "معلم";
+                          const stdName =
+                            getStudentById(rec.studentId)?.name ||
+                            rec.studentName ||
+                            "طالب";
+
+                          return (
+                            <div
+                              key={rec.id}
+                              className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 space-y-3"
+                            >
+                              {isEditingThis ? (
+                                <form
+                                  onSubmit={(e) =>
+                                    handleSaveRecordEdit(e, rec.id)
                                   }
-                                  className="rounded-lg border px-2 py-1 w-24"
-                                />
-                                <select
-                                  value={recEditAttendance}
-                                  onChange={(e) =>
-                                    setRecEditAttendance(e.target.value)
-                                  }
-                                  className="rounded-lg border px-2 py-1"
+                                  className="space-y-3"
                                 >
-                                  <option value="present">حاضر</option>
-                                  <option value="absent">غائب</option>
-                                  <option value="teacher_excuse">
-                                    اعتذار المعلم
-                                  </option>
-                                  <option value="student_excuse">
-                                    اعتذار الطالب
-                                  </option>
-                                  <option value="cancelled">ملغي</option>
-                                </select>
-                                <button
-                                  type="submit"
-                                  className="rounded-lg bg-[#12463a] text-white px-3 py-1 font-bold inline-flex items-center gap-1"
-                                >
-                                  <Save className="w-3.5 h-3.5" />
-                                  <span>حفظ</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={cancelEditingRecord}
-                                  className="text-stone-500 inline-flex items-center gap-1"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                  <span>إلغاء</span>
-                                </button>
-                              </form>
-                            ) : (
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span>
-                                  <strong>{rec.studentName}</strong> •{" "}
-                                  {ATTENDANCE_LABELS[rec.attendance] || "حاضر"}{" "}
-                                  •{" "}
-                                  {countsTowardsHours(rec.attendance)
-                                    ? formatDuration(rec.durationMins)
-                                    : "0 دقيقة (لا تُحتسب)"}
-                                </span>
-                                <div className="flex items-center gap-2">
+                                  <div className="flex items-center justify-between text-xs font-bold text-[#12463a]">
+                                    <span>
+                                      تعديل سجل: {stdName} ({tchName})
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={cancelEditingRecord}
+                                      className="text-stone-500 inline-flex items-center gap-1"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                      <span>إلغاء</span>
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={recEditDurationMins}
+                                      onChange={(e) =>
+                                        setRecEditDurationMins(e.target.value)
+                                      }
+                                      className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+                                    />
+                                    <select
+                                      value={recEditAttendance}
+                                      onChange={(e) =>
+                                        setRecEditAttendance(e.target.value)
+                                      }
+                                      className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+                                    >
+                                      <option value="present">حاضر</option>
+                                      <option value="absent">غائب</option>
+                                      <option value="teacher_excuse">
+                                        اعتذار المعلم
+                                      </option>
+                                      <option value="student_excuse">
+                                        اعتذار الطالب
+                                      </option>
+                                      <option value="cancelled">ملغي</option>
+                                    </select>
+                                    <input
+                                      type="text"
+                                      value={recEditTopic}
+                                      onChange={(e) =>
+                                        setRecEditTopic(e.target.value)
+                                      }
+                                      className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                                    />
+                                  </div>
                                   <button
-                                    type="button"
-                                    onClick={() => startEditingRecord(rec)}
-                                    className="rounded-lg bg-amber-400/20 px-2.5 py-1 font-bold"
+                                    type="submit"
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] text-white px-4 py-2 text-xs font-bold"
                                   >
-                                    تعديل
+                                    <Save className="w-3.5 h-3.5" />
+                                    <span>حفظ التعديل</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteRecord(rec.id)}
-                                    className="rounded-lg bg-rose-50 text-rose-700 px-2.5 py-1 font-bold"
-                                  >
-                                    حذف
-                                  </button>
+                                </form>
+                              ) : (
+                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                                  <div className="space-y-1 text-xs">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-bold text-sm text-stone-900">
+                                        {stdName}
+                                      </span>
+                                      <span className="rounded-full bg-white border border-stone-200 px-2.5 py-0.5 text-[11px] font-semibold">
+                                        {ATTENDANCE_LABELS[rec.attendance] ||
+                                          "حاضر"}
+                                      </span>
+                                      <span className="rounded-full bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-[11px] font-bold">
+                                        {countsTowardsHours(rec.attendance)
+                                          ? formatDuration(rec.durationMins)
+                                          : "0 دقيقة (لا تُحتسب)"}
+                                      </span>
+                                    </div>
+                                    <div className="text-stone-600">
+                                      المعلم: {tchName} •{" "}
+                                      {formatDateTimeDisplay(rec.date)}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditingRecord(rec)}
+                                      className="rounded-xl bg-amber-400/20 text-amber-950 border border-amber-400/40 px-3 py-1.5 text-xs font-bold"
+                                    >
+                                      تعديل
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteRecord(rec.id)}
+                                      className="rounded-xl bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
+                                    >
+                                      حذف
+                                    </button>
+                                  </div>
                                 </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -3228,7 +3828,7 @@ function ParentReportsView({ student, teacher, records, targets, onShareReport }
           <button
             type="button"
             onClick={onShareReport}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] text-white px-4 py-2.5 text-xs font-bold self-start"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2.5 text-xs font-bold shadow-sm transition self-start"
           >
             <Share2 className="w-4 h-4" />
             <span>مشاركة التقرير</span>
@@ -3383,33 +3983,36 @@ function StudentPortalView({
             <button
               type="button"
               onClick={onStartZoom}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#12463a] text-white px-4 py-2.5 text-sm font-bold"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2.5 text-sm font-bold shadow-sm transition"
             >
               <Video className="w-4 h-4" />
               <span>دخول Zoom</span>
             </button>
+
             {meetUrl && (
               <button
                 type="button"
                 onClick={onStartMeet}
-                className="inline-flex items-center gap-2 rounded-xl bg-amber-400 text-[#0b342b] px-4 py-2.5 text-sm font-extrabold"
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-4 py-2.5 text-sm font-extrabold shadow-sm transition"
               >
                 <Video className="w-4 h-4" />
                 <span>دخول Google Meet</span>
               </button>
             )}
+
             <button
               type="button"
               onClick={onShareReport}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 text-stone-800 px-3.5 py-2.5 text-xs font-bold"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 px-3.5 py-2.5 text-xs font-bold transition"
             >
               <Share2 className="w-4 h-4" />
               <span>مشاركة التقرير</span>
             </button>
+
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 text-stone-700 px-3.5 py-2.5 text-xs font-bold"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2.5 text-xs font-bold transition"
             >
               <LogOut className="w-4 h-4" />
               <span>خروج</span>
@@ -3488,7 +4091,7 @@ function StudentPortalView({
                 <button
                   type="button"
                   onClick={onStartZoom}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] text-white px-3 py-2 text-xs font-bold"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3 py-2 text-xs font-bold shrink-0"
                 >
                   <Video className="w-3.5 h-3.5" />
                   <span>دخول</span>
