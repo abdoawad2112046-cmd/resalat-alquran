@@ -19,8 +19,6 @@ import {
   Share2,
   Bell,
   RefreshCw,
-  Cloud,
-  HardDrive,
   Search,
   KeyRound,
   GraduationCap,
@@ -42,7 +40,7 @@ const SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxlbXdoemFld3FybHpsaG5hbXhjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxOTM5NjUsImV4cCI6MjExMjc2OTk2NX0.IuVZGdOoWv9tMgnyKidMEai7PWJO_KIdDVwOmPQjyM4";
 
 const ADMIN_PASSCODE = "Risaltelquran###21112007";
-const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v4";
+const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v5";
 
 const DAYS_OF_WEEK = [
   "السبت",
@@ -106,6 +104,7 @@ const INITIAL_STATE = {
   messages: [],
   monthlyArchives: [],
   monthlyTargets: [],
+  deletedTargets: {},
 };
 
 function generateCode(prefix) {
@@ -138,6 +137,34 @@ function mergeById(localArr = [], cloudArr = []) {
   return Array.from(map.values());
 }
 
+function mergeDeletedMaps(localMap = {}, cloudMap = {}) {
+  const result = { ...(cloudMap || {}) };
+  for (const [id, ts] of Object.entries(localMap || {})) {
+    const prevTs = result[id] ? new Date(result[id]).getTime() : 0;
+    const nextTs = ts ? new Date(ts).getTime() : 0;
+    if (nextTs >= prevTs) {
+      result[id] = ts;
+    }
+  }
+  return result;
+}
+
+function mergeTargetsWithTombstones(
+  localTargets = [],
+  cloudTargets = [],
+  deletedMap = {}
+) {
+  const merged = mergeById(localTargets, cloudTargets);
+  return merged.filter((t) => {
+    if (!t || !t.id) return false;
+    const deletedAt = deletedMap?.[t.id];
+    if (!deletedAt) return true;
+    const delTime = new Date(deletedAt).getTime();
+    const updTime = new Date(t.updatedAt || t.createdAt || 0).getTime();
+    return updTime > delTime;
+  });
+}
+
 function normalizeState(raw) {
   if (!raw || typeof raw !== "object") return { ...INITIAL_STATE };
   return {
@@ -154,6 +181,10 @@ function normalizeState(raw) {
     monthlyTargets: Array.isArray(raw.monthlyTargets)
       ? raw.monthlyTargets
       : [],
+    deletedTargets:
+      raw.deletedTargets && typeof raw.deletedTargets === "object"
+        ? raw.deletedTargets
+        : {},
   };
 }
 
@@ -292,8 +323,7 @@ export default function App() {
     }
   });
 
-  const [cloudStatus, setCloudStatus] = useState("checking");
-  const [lastSyncTime, setLastSyncTime] = useState(null);
+  const [cloudStatus, setCloudStatus] = useState("online");
   const [toast, setToast] = useState(null);
 
   // Role & Auth states
@@ -348,7 +378,6 @@ export default function App() {
   const [editingStudentCode, setEditingStudentCode] = useState("");
   const [editingParentCode, setEditingParentCode] = useState("");
   const [editingStudentId, setEditingStudentId] = useState(null);
-  const [expandedStudentId, setExpandedStudentId] = useState(null);
   const [lastCreatedStudent, setLastCreatedStudent] = useState(null);
 
   // Admin inline record editing state
@@ -410,6 +439,7 @@ export default function App() {
   const notifiedSessionIdsRef = useRef(new Set());
   const isFirstLoadRef = useRef(true);
   const archiveCleanupDoneRef = useRef(false);
+  const savingLockRef = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -438,14 +468,14 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3500);
+    const t = setTimeout(() => setToast(null), 3200);
     return () => clearTimeout(t);
   }, [toast]);
 
   useEffect(() => {
     const interval = setInterval(() => {
       setNowTick(Date.now());
-    }, 15000);
+    }, 20000);
     return () => clearInterval(interval);
   }, []);
 
@@ -481,14 +511,16 @@ export default function App() {
   }, [state.monthlyArchives, nowTick]);
 
   const syncFromCloud = async (silent = false) => {
-    if (!silent) setCloudStatus("checking");
+    if (savingLockRef.current) return;
     try {
       const cloudData = await fetchCloudState();
+      if (savingLockRef.current) return;
       if (cloudData) {
         setState((prev) => {
           const prevMsgIds = new Set((prev.messages || []).map((m) => m.id));
-          const prevTargetKeys = new Set(
-            (prev.monthlyTargets || []).map((t) => `${t.id}_${t.updatedAt}`)
+          const mergedDeletedTargets = mergeDeletedMaps(
+            prev.deletedTargets,
+            cloudData.deletedTargets
           );
 
           const mergedMessages = mergeById(
@@ -500,44 +532,15 @@ export default function App() {
               new Date(b.createdAt || 0).getTime()
           );
 
-          const mergedTargets = mergeById(
+          const mergedTargets = mergeTargetsWithTombstones(
             prev.monthlyTargets,
-            cloudData.monthlyTargets
+            cloudData.monthlyTargets,
+            mergedDeletedTargets
           );
 
           const hasNewMsg = mergedMessages.some((m) => !prevMsgIds.has(m.id));
-          const hasNewTarget = mergedTargets.some(
-            (t) => !prevTargetKeys.has(`${t.id}_${t.updatedAt}`)
-          );
-
           if (silent && hasNewMsg) {
             showToast("وصلت رسالة جديدة في الشات", "info");
-          }
-          if (silent && hasNewTarget) {
-            showToast("تم تحديث التقرير الشهري لولي الأمر", "success");
-          }
-
-          const hasLocalData =
-            prev.teachers.length > 0 ||
-            prev.students.length > 0 ||
-            prev.sessions.length > 0 ||
-            prev.records.length > 0 ||
-            prev.schedules.length > 0 ||
-            prev.messages.length > 0 ||
-            prev.monthlyArchives.length > 0 ||
-            prev.monthlyTargets.length > 0;
-          const cloudEmpty =
-            cloudData.teachers.length === 0 &&
-            cloudData.students.length === 0 &&
-            cloudData.sessions.length === 0 &&
-            cloudData.records.length === 0 &&
-            cloudData.schedules.length === 0 &&
-            cloudData.messages.length === 0 &&
-            cloudData.monthlyArchives.length === 0 &&
-            cloudData.monthlyTargets.length === 0;
-          if (hasLocalData && cloudEmpty) {
-            saveCloudState(prev).catch(() => {});
-            return prev;
           }
 
           return {
@@ -553,15 +556,13 @@ export default function App() {
               cloudData.monthlyArchives
             ),
             monthlyTargets: mergedTargets,
+            deletedTargets: mergedDeletedTargets,
           };
         });
-      } else {
-        await saveCloudState(stateRef.current);
       }
       setCloudStatus("online");
-      setLastSyncTime(new Date());
       if (!silent) {
-        showToast("تم الاتصال بقاعدة البيانات السحابية بنجاح", "success");
+        showToast("تمت مزامنة البيانات", "success");
       }
     } catch {
       setCloudStatus("local");
@@ -575,7 +576,7 @@ export default function App() {
     syncFromCloud(true);
     const poll = setInterval(() => {
       syncFromCloud(true);
-    }, 1500);
+    }, 5000);
     return () => clearInterval(poll);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -587,20 +588,21 @@ export default function App() {
     }
     let cancelled = false;
     const pushUpdate = async () => {
-      setCloudStatus("saving");
+      savingLockRef.current = true;
       try {
         await saveCloudState(state);
         if (!cancelled) {
           setCloudStatus("online");
-          setLastSyncTime(new Date());
         }
       } catch {
         if (!cancelled) {
           setCloudStatus("local");
         }
+      } finally {
+        savingLockRef.current = false;
       }
     };
-    const timer = setTimeout(pushUpdate, 150);
+    const timer = setTimeout(pushUpdate, 250);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -778,8 +780,9 @@ export default function App() {
     }
     const cleanMonth = targetMonthKey || currentMonthKey;
     const nowIso = new Date().toISOString();
+    const targetId = `tgt_${teacherId}_${targetStudentId}_${cleanMonth}`;
     const entry = {
-      id: `tgt_${teacherId}_${targetStudentId}_${cleanMonth}`,
+      id: targetId,
       teacherId,
       studentId: targetStudentId,
       monthKey: cleanMonth,
@@ -789,7 +792,10 @@ export default function App() {
       createdAt: nowIso,
     };
 
+    savingLockRef.current = true;
     setState((prev) => {
+      const nextDeleted = { ...(prev.deletedTargets || {}) };
+      delete nextDeleted[targetId];
       const others = prev.monthlyTargets.filter(
         (t) =>
           !(
@@ -801,8 +807,13 @@ export default function App() {
       const next = {
         ...prev,
         monthlyTargets: [entry, ...others],
+        deletedTargets: nextDeleted,
       };
-      saveCloudState(next).catch(() => {});
+      saveCloudState(next)
+        .catch(() => {})
+        .finally(() => {
+          savingLockRef.current = false;
+        });
       return next;
     });
 
@@ -811,16 +822,28 @@ export default function App() {
     showToast("تم حفظ تقرير المستهدف الشهري وإرساله لولي الأمر فوراً", "success");
   };
 
-  const handleDeleteMonthlyTarget = (id) => {
-    setState((prev) => {
-      const next = {
-        ...prev,
-        monthlyTargets: prev.monthlyTargets.filter((t) => t.id !== id),
-      };
-      saveCloudState(next).catch(() => {});
-      return next;
-    });
-    showToast("تم حذف المستهدف الشهري", "info");
+  const handleDeleteMonthlyTarget = async (id) => {
+    const nowIso = new Date().toISOString();
+    savingLockRef.current = true;
+    const nextState = {
+      ...stateRef.current,
+      monthlyTargets: stateRef.current.monthlyTargets.filter((t) => t.id !== id),
+      deletedTargets: {
+        ...(stateRef.current.deletedTargets || {}),
+        [id]: nowIso,
+      },
+    };
+    setState(nextState);
+    try {
+      await saveCloudState(nextState);
+      setCloudStatus("online");
+      showToast("تم حذف التقرير الشهري نهائياً من عند المعلم وولي الأمر", "info");
+    } catch {
+      setCloudStatus("local");
+      showToast("تم الحذف محلياً؛ تحقق من الاتصال لإتمام الحذف السحابي", "warning");
+    } finally {
+      savingLockRef.current = false;
+    }
   };
 
   const copyToClipboard = async (text) => {
@@ -1028,7 +1051,6 @@ export default function App() {
 
   const handleEditStudent = (std) => {
     setEditingStudentId(std.id);
-    setExpandedStudentId(std.id);
     setStudentName(std.name || "");
     setStudentAge(std.age || "");
     setEditingStudentCode(std.code || "");
@@ -1048,7 +1070,6 @@ export default function App() {
       messages: prev.messages.filter((m) => m.studentId !== id),
       monthlyTargets: prev.monthlyTargets.filter((t) => t.studentId !== id),
     }));
-    if (expandedStudentId === id) setExpandedStudentId(null);
     if (editingStudentId === id) resetStudentForm();
     showToast("تم حذف الطالب وسجلاته", "info");
   };
@@ -1581,58 +1602,21 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div
-                className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-bold border ${
-                  cloudStatus === "online"
-                    ? "bg-emerald-500/20 text-emerald-200 border-emerald-300/35"
-                    : cloudStatus === "saving"
-                    ? "bg-amber-400/20 text-amber-200 border-amber-300/35"
-                    : "bg-amber-500/20 text-amber-200 border-amber-400/40"
-                }`}
-              >
-                {cloudStatus === "online" ? (
-                  <>
-                    <Cloud className="w-4 h-4 text-emerald-300" />
-                    <span>محفوظ أونلاين</span>
-                  </>
-                ) : cloudStatus === "saving" ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-                    <span>جاري المزامنة...</span>
-                  </>
-                ) : cloudStatus === "checking" ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-                    <span>جاري التحقق من الاتصال...</span>
-                  </>
-                ) : (
-                  <>
-                    <HardDrive className="w-4 h-4 text-amber-300" />
-                    <span>وضع محلي (تحقق من الاتصال)</span>
-                  </>
-                )}
-              </div>
-
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => syncFromCloud(false)}
-                title="تحديث البيانات من السحابة"
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 px-3.5 py-1.5 text-xs font-bold text-amber-100 border border-amber-200/20 transition"
+                title="مزامنة يدوية"
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-bold text-amber-100 border border-amber-200/20 transition"
               >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    cloudStatus === "online" ? "bg-emerald-400" : "bg-amber-400"
+                  }`}
+                />
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>مزامنة</span>
               </button>
-
-              {lastSyncTime && cloudStatus === "online" && (
-                <span className="hidden lg:inline text-[11px] text-emerald-200/75">
-                  آخر مزامنة:{" "}
-                  {lastSyncTime.toLocaleTimeString("ar-EG", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </span>
-              )}
             </div>
           </div>
 
@@ -1672,7 +1656,7 @@ export default function App() {
         <div className="bg-amber-50 border-b border-amber-300">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="flex items-center gap-3">
-              <span className="inline-flex h-3 w-3 rounded-full bg-emerald-600 animate-ping" />
+              <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-600" />
               <div className="text-sm font-semibold text-amber-950">
                 حصة {liveSession.platformName || "زوم"} جارية الآن • المدة
                 المنقضية:{" "}
@@ -3860,8 +3844,8 @@ function ChatBox({ title, myRole, messages, value, onChange, onSend }) {
           <span>{title}</span>
         </h3>
         <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2.5 py-0.5">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span>متصل لحظياً</span>
+          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+          <span>متصل</span>
         </span>
       </div>
 
