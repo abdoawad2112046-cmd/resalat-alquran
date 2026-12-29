@@ -349,6 +349,7 @@ export default function App() {
   const [editingParentCode, setEditingParentCode] = useState("");
   const [editingStudentId, setEditingStudentId] = useState(null);
   const [expandedStudentId, setExpandedStudentId] = useState(null);
+  const [lastCreatedStudent, setLastCreatedStudent] = useState(null);
 
   // Admin inline record editing state
   const [editingRecordId, setEditingRecordId] = useState(null);
@@ -457,8 +458,11 @@ export default function App() {
   }, [state]);
 
   useEffect(() => {
-    if (archiveCleanupDoneRef.current) return;
-    if (!Array.isArray(state.monthlyArchives) || state.monthlyArchives.length === 0) {
+    if (
+      archiveCleanupDoneRef.current ||
+      !Array.isArray(state.monthlyArchives) ||
+      state.monthlyArchives.length === 0
+    ) {
       return;
     }
     const now = Date.now();
@@ -556,7 +560,9 @@ export default function App() {
       }
       setCloudStatus("online");
       setLastSyncTime(new Date());
-      if (!silent) showToast("تم الاتصال بقاعدة البيانات السحابية بنجاح", "success");
+      if (!silent) {
+        showToast("تم الاتصال بقاعدة البيانات السحابية بنجاح", "success");
+      }
     } catch {
       setCloudStatus("local");
       if (!silent) {
@@ -619,7 +625,6 @@ export default function App() {
     setStudentZoom(selectedTeacher?.zoomUrl || "");
   }, [studentTeacherId, state.teachers, studentZoomCustom]);
 
-  // Alert 10 minutes before scheduled session
   useEffect(() => {
     const tenMinsMs = 10 * 60 * 1000;
     state.sessions.forEach((sess) => {
@@ -627,7 +632,11 @@ export default function App() {
       const targetTime = new Date(sess.scheduledAt).getTime();
       if (Number.isNaN(targetTime)) return;
       const diff = targetTime - nowTick;
-      if (diff > 0 && diff <= tenMinsMs && !notifiedSessionIdsRef.current.has(sess.id)) {
+      if (
+        diff > 0 &&
+        diff <= tenMinsMs &&
+        !notifiedSessionIdsRef.current.has(sess.id)
+      ) {
         notifiedSessionIdsRef.current.add(sess.id);
         const st = state.students.find((s) => s.id === sess.studentId);
         const tch = state.teachers.find((t) => t.id === sess.teacherId);
@@ -655,8 +664,10 @@ export default function App() {
     return tch?.meetUrl?.trim() || "";
   };
 
-  // Current month minutes (counts present and absent only)
-  const getTeacherMinutesForMonth = (teacherId, monthKey = currentMonthKey) => {
+  const getTeacherMinutesForMonth = (
+    teacherId,
+    monthKey = currentMonthKey
+  ) => {
     return state.records
       .filter((r) => {
         if (r.teacherId !== teacherId) return false;
@@ -666,9 +677,8 @@ export default function App() {
       .reduce((acc, r) => acc + (Number(r.durationMins) || 0), 0);
   };
 
-  const getTeacherMinutesTotal = (teacherId) => {
-    return getTeacherMinutesForMonth(teacherId, currentMonthKey);
-  };
+  const getTeacherMinutesTotal = (teacherId) =>
+    getTeacherMinutesForMonth(teacherId, currentMonthKey);
 
   const handleArchiveMonth = (targetMonthKey = archiveMonthKey) => {
     if (!targetMonthKey) return;
@@ -734,7 +744,6 @@ export default function App() {
     showToast("تم حذف الأرشيف الشهري", "info");
   };
 
-  // Parent <-> Admin Chat (immediate cloud push)
   const sendParentAdminMessage = ({ studentId, senderRole, text }) => {
     const clean = (text || "").trim();
     if (!clean || !studentId) return;
@@ -757,7 +766,6 @@ export default function App() {
     });
   };
 
-  // Monthly Target (Teacher per student - immediate cloud push so parent sees it right away)
   const handleSaveMonthlyTarget = (e, teacherId) => {
     e.preventDefault();
     if (!targetStudentId) {
@@ -804,10 +812,14 @@ export default function App() {
   };
 
   const handleDeleteMonthlyTarget = (id) => {
-    setState((prev) => ({
-      ...prev,
-      monthlyTargets: prev.monthlyTargets.filter((t) => t.id !== id),
-    }));
+    setState((prev) => {
+      const next = {
+        ...prev,
+        monthlyTargets: prev.monthlyTargets.filter((t) => t.id !== id),
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
     showToast("تم حذف المستهدف الشهري", "info");
   };
 
@@ -899,7 +911,10 @@ export default function App() {
       ...prev,
       teachers: [...prev.teachers, newTeacher],
     }));
-    showToast(`تم إضافة المعلم (${newTeacher.name}) بكود: ${newTeacher.code}`, "success");
+    showToast(
+      `تم إضافة المعلم (${newTeacher.name}) بكود: ${newTeacher.code}`,
+      "success"
+    );
     resetTeacherForm();
   };
 
@@ -999,6 +1014,11 @@ export default function App() {
       ...prev,
       students: [...prev.students, newStudent],
     }));
+    setLastCreatedStudent({
+      name: newStudent.name,
+      code: newStudent.code,
+      parentCode: newStudent.parentCode,
+    });
     showToast(
       `تم إضافة الطالب (${newStudent.name}) — كود الطالب: ${newStudent.code} | كود ولي الأمر: ${newStudent.parentCode}`,
       "success"
@@ -1144,7 +1164,10 @@ export default function App() {
     const tch = getTeacherById(targetTeacherId);
     const std = getStudentById(scheduleStudentId);
     const zoomToUse =
-      scheduleZoom.trim() || getStudentZoomLink(std) || tch?.zoomUrl?.trim() || "";
+      scheduleZoom.trim() ||
+      getStudentZoomLink(std) ||
+      tch?.zoomUrl?.trim() ||
+      "";
 
     const rangeLabel = `من ${fromHour}:${fromMinute} ${fromPeriod} إلى ${toHour}:${toMinute} ${toPeriod}`;
 
@@ -1350,8 +1373,12 @@ export default function App() {
     if (!student) return "";
     const tch = getTeacherById(student.teacherId);
     const stdRecords = state.records.filter((r) => r.studentId === student.id);
-    const presentCount = stdRecords.filter((r) => r.attendance === "present").length;
-    const absentCount = stdRecords.filter((r) => r.attendance === "absent").length;
+    const presentCount = stdRecords.filter(
+      (r) => r.attendance === "present"
+    ).length;
+    const absentCount = stdRecords.filter(
+      (r) => r.attendance === "absent"
+    ).length;
     const totalMins = stdRecords
       .filter((r) => countsTowardsHours(r.attendance))
       .reduce((sum, r) => sum + (Number(r.durationMins) || 0), 0);
@@ -1697,7 +1724,10 @@ export default function App() {
                   </div>
                 </div>
 
-                <form onSubmit={handleStudentCodeLogin} className="mt-5 space-y-4">
+                <form
+                  onSubmit={handleStudentCodeLogin}
+                  className="mt-5 space-y-4"
+                >
                   <div>
                     <label className="block text-xs font-bold text-stone-700 mb-1.5">
                       كود الطالب
@@ -1785,7 +1815,10 @@ export default function App() {
                   </div>
                 </div>
 
-                <form onSubmit={handleParentCodeLogin} className="mt-5 space-y-4">
+                <form
+                  onSubmit={handleParentCodeLogin}
+                  className="mt-5 space-y-4"
+                >
                   <div>
                     <label className="block text-xs font-bold text-stone-700 mb-1.5">
                       كود ولي الأمر
@@ -1898,7 +1931,9 @@ export default function App() {
                     targets={state.monthlyTargets.filter(
                       (t) => t.studentId === loggedInParentStudent.id
                     )}
-                    onShareReport={() => handleShareReport(loggedInParentStudent)}
+                    onShareReport={() =>
+                      handleShareReport(loggedInParentStudent)
+                    }
                   />
                 )}
               </div>
@@ -1925,7 +1960,10 @@ export default function App() {
                   </div>
                 </div>
 
-                <form onSubmit={handleTeacherCodeLogin} className="mt-5 space-y-4">
+                <form
+                  onSubmit={handleTeacherCodeLogin}
+                  className="mt-5 space-y-4"
+                >
                   <div>
                     <label className="block text-xs font-bold text-stone-700 mb-1.5">
                       كود المعلم
@@ -2078,7 +2116,9 @@ export default function App() {
                         ساعات الشهر الحالي ({formatMonthKeyArabic(currentMonthKey)})
                       </div>
                       <div className="text-base font-bold text-stone-900 mt-1">
-                        {formatDuration(getTeacherMinutesTotal(loggedInTeacher.id))}
+                        {formatDuration(
+                          getTeacherMinutesTotal(loggedInTeacher.id)
+                        )}
                       </div>
                     </div>
                     <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
@@ -2236,7 +2276,9 @@ export default function App() {
                                   </div>
                                   <button
                                     type="button"
-                                    onClick={() => handleDeleteMonthlyTarget(tgt.id)}
+                                    onClick={() =>
+                                      handleDeleteMonthlyTarget(tgt.id)
+                                    }
                                     className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold shrink-0"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -2384,8 +2426,9 @@ export default function App() {
                         <span>الطلاب التابعون لك</span>
                       </h3>
 
-                      {state.students.filter((s) => s.teacherId === loggedInTeacher.id)
-                        .length === 0 ? (
+                      {state.students.filter(
+                        (s) => s.teacherId === loggedInTeacher.id
+                      ).length === 0 ? (
                         <p className="text-sm text-stone-500 bg-[#fbf9f5] rounded-2xl p-4 border border-stone-200/70">
                           لا يوجد طلاب مسجلون تحت حسابك حالياً.
                         </p>
@@ -2395,7 +2438,8 @@ export default function App() {
                             .filter((s) => s.teacherId === loggedInTeacher.id)
                             .map((std) => {
                               const zLink =
-                                getStudentZoomLink(std) || loggedInTeacher.zoomUrl;
+                                getStudentZoomLink(std) ||
+                                loggedInTeacher.zoomUrl;
                               const mLink = loggedInTeacher.meetUrl;
                               return (
                                 <div
@@ -2471,7 +2515,9 @@ export default function App() {
 
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                       <form
-                        onSubmit={(e) => handleScheduleSession(e, loggedInTeacher.id)}
+                        onSubmit={(e) =>
+                          handleScheduleSession(e, loggedInTeacher.id)
+                        }
                         className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
                       >
                         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
@@ -2535,12 +2581,16 @@ export default function App() {
                             </label>
                             <select
                               value={sessionStudentId}
-                              onChange={(e) => setSessionStudentId(e.target.value)}
+                              onChange={(e) =>
+                                setSessionStudentId(e.target.value)
+                              }
                               className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
                             >
                               <option value="">اختر طالباً</option>
                               {state.students
-                                .filter((s) => s.teacherId === loggedInTeacher.id)
+                                .filter(
+                                  (s) => s.teacherId === loggedInTeacher.id
+                                )
                                 .map((s) => (
                                   <option key={s.id} value={s.id}>
                                     {s.name}
@@ -2555,11 +2605,17 @@ export default function App() {
                             </label>
                             <select
                               value={sessionAttendance}
-                              onChange={(e) => setSessionAttendance(e.target.value)}
+                              onChange={(e) =>
+                                setSessionAttendance(e.target.value)
+                              }
                               className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
                             >
-                              <option value="present">حاضر (تُحتسب الساعات)</option>
-                              <option value="absent">غائب (تُحتسب الساعات)</option>
+                              <option value="present">
+                                حاضر (تُحتسب الساعات)
+                              </option>
+                              <option value="absent">
+                                غائب (تُحتسب الساعات)
+                              </option>
                               <option value="teacher_excuse">
                                 اعتذار المعلم (لا تُحتسب)
                               </option>
@@ -2580,7 +2636,9 @@ export default function App() {
                               type="number"
                               min="0"
                               value={sessionDurationMins}
-                              onChange={(e) => setSessionDurationMins(e.target.value)}
+                              onChange={(e) =>
+                                setSessionDurationMins(e.target.value)
+                              }
                               className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
                             />
                           </div>
@@ -2833,7 +2891,9 @@ export default function App() {
                             <input
                               type="text"
                               value={teacherSpecialty}
-                              onChange={(e) => setTeacherSpecialty(e.target.value)}
+                              onChange={(e) =>
+                                setTeacherSpecialty(e.target.value)
+                              }
                               placeholder="تحفيظ وتجويد"
                               className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                             />
@@ -3043,6 +3103,55 @@ export default function App() {
                       </form>
                     </div>
 
+                    {lastCreatedStudent && (
+                      <div className="rounded-2xl bg-emerald-50 border border-emerald-300 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="text-xs font-bold text-emerald-950">
+                          تمت إضافة الطالب:{" "}
+                          <span className="text-[#12463a]">
+                            {lastCreatedStudent.name}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyToClipboard(lastCreatedStudent.code)
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-emerald-300 px-3 py-1.5 text-xs font-mono font-bold text-stone-900"
+                          >
+                            {copiedCode === lastCreatedStudent.code ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 text-stone-500" />
+                            )}
+                            <span>طالب: {lastCreatedStudent.code}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyToClipboard(lastCreatedStudent.parentCode)
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-amber-300 px-3 py-1.5 text-xs font-mono font-bold text-stone-900"
+                          >
+                            {copiedCode === lastCreatedStudent.parentCode ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 text-stone-500" />
+                            )}
+                            <span>ولي أمر: {lastCreatedStudent.parentCode}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLastCreatedStudent(null)}
+                            className="text-stone-500 hover:text-stone-800 p-1"
+                            aria-label="إغلاق"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Monthly Archive */}
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
                       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-stone-100 pb-3">
@@ -3191,7 +3300,9 @@ export default function App() {
                             </label>
                             <select
                               value={scheduleStudentId}
-                              onChange={(e) => setScheduleStudentId(e.target.value)}
+                              onChange={(e) =>
+                                setScheduleStudentId(e.target.value)
+                              }
                               className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                             >
                               <option value="">حلقة عامة / كل الطلاب</option>
@@ -3522,15 +3633,39 @@ export default function App() {
                                   {std.name}
                                 </div>
                                 <div className="text-xs text-stone-500 mt-0.5">
-                                  المعلم: {tch?.name || "غير محدد"} • طالب:{" "}
-                                  <span className="font-mono">{std.code}</span> •
-                                  ولي أمر:{" "}
-                                  <span className="font-mono">
-                                    {std.parentCode || "—"}
-                                  </span>
+                                  المعلم: {tch?.name || "غير محدد"}
+                                  {std.age ? ` • ${std.age}` : ""}
                                 </div>
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => copyToClipboard(std.code)}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-stone-300 px-3 py-1.5 text-xs font-mono font-bold text-stone-800"
+                                >
+                                  {copiedCode === std.code ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5 text-stone-500" />
+                                  )}
+                                  <span>{std.code}</span>
+                                </button>
+                                {std.parentCode && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyToClipboard(std.parentCode)
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 border border-amber-300 px-3 py-1.5 text-xs font-mono font-bold text-amber-950"
+                                  >
+                                    {copiedCode === std.parentCode ? (
+                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5 text-amber-700" />
+                                    )}
+                                    <span>{std.parentCode}</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleEditStudent(std)}
@@ -3797,8 +3932,16 @@ function ChatBox({ title, myRole, messages, value, onChange, onSend }) {
   );
 }
 
-function ParentReportsView({ student, teacher, records, targets, onShareReport }) {
-  const presentCount = records.filter((r) => r.attendance === "present").length;
+function ParentReportsView({
+  student,
+  teacher,
+  records,
+  targets,
+  onShareReport,
+}) {
+  const presentCount = records.filter(
+    (r) => r.attendance === "present"
+  ).length;
   const absentCount = records.filter((r) => r.attendance === "absent").length;
   const totalMins = records
     .filter((r) => countsTowardsHours(r.attendance))
@@ -3952,7 +4095,9 @@ function StudentPortalView({
   onShareReport,
   onLogout,
 }) {
-  const presentCount = records.filter((r) => r.attendance === "present").length;
+  const presentCount = records.filter(
+    (r) => r.attendance === "present"
+  ).length;
   const absentCount = records.filter((r) => r.attendance === "absent").length;
   const totalMins = records
     .filter((r) => countsTowardsHours(r.attendance))
