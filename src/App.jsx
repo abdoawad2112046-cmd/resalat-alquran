@@ -41,7 +41,8 @@ const SUPABASE_ANON_KEY =
 
 const ADMIN_PASSCODE = "Risaltelquran###21112007";
 const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v5";
-const CENTER_LOGO_URL = "/IMG-20261231-WA0000.jpg";
+const CENTER_LOGO_URL =
+  "https://raw.githubusercontent.com/abdoawad2112046-cmd/resalat-alquran/main/IMG-20261231-WA0000.jpg";
 
 const DAYS_OF_WEEK = [
   "السبت",
