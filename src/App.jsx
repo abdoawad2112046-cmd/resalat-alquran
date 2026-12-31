@@ -52,6 +52,15 @@ const DAYS_OF_WEEK = [
   "الجمعة",
 ];
 
+const DURATION_OPTIONS = [
+  { value: 30, label: "30 دقيقة" },
+  { value: 45, label: "45 دقيقة" },
+  { value: 60, label: "60 دقيقة" },
+  { value: 90, label: "90 دقيقة" },
+  { value: 120, label: "120 دقيقة" },
+  { value: 150, label: "150 دقيقة" },
+];
+
 const HOURS_12 = [
   "01",
   "02",
@@ -344,6 +353,8 @@ export default function App() {
   const [teacherTab, setTeacherTab] = useState("overview");
 
   const [adminTab, setAdminTab] = useState("dashboard");
+  const [adminRecordsOpen, setAdminRecordsOpen] = useState(false);
+  const [adminArchiveOpen, setAdminArchiveOpen] = useState(false);
 
   const [authError, setAuthError] = useState("");
 
@@ -351,14 +362,6 @@ export default function App() {
   const [adminChatStudentId, setAdminChatStudentId] = useState("");
   const [adminChatInput, setAdminChatInput] = useState("");
   const [parentChatInput, setParentChatInput] = useState("");
-
-  // Monthly target form states (Teacher)
-  const [targetStudentId, setTargetStudentId] = useState("");
-  const [targetMonthKey, setTargetMonthKey] = useState(() =>
-    getMonthKeyFromDate(new Date())
-  );
-  const [targetTitle, setTargetTitle] = useState("");
-  const [targetPlan, setTargetPlan] = useState("");
 
   // Admin form states - Teacher
   const [teacherName, setTeacherName] = useState("");
@@ -382,7 +385,7 @@ export default function App() {
 
   // Admin inline record editing state
   const [editingRecordId, setEditingRecordId] = useState(null);
-  const [recEditDurationMins, setRecEditDurationMins] = useState(0);
+  const [recEditDurationMins, setRecEditDurationMins] = useState(30);
   const [recEditAttendance, setRecEditAttendance] = useState("present");
   const [recEditTopic, setRecEditTopic] = useState("");
   const [recEditHomework, setRecEditHomework] = useState("");
@@ -768,84 +771,6 @@ export default function App() {
     });
   };
 
-  const handleSaveMonthlyTarget = (e, teacherId) => {
-    e.preventDefault();
-    if (!targetStudentId) {
-      showToast("اختر الطالب لوضع المستهدف الشهري له", "warning");
-      return;
-    }
-    if (!targetTitle.trim() && !targetPlan.trim()) {
-      showToast("اكتب عنوان أو تفاصيل المستهدف الشهري", "warning");
-      return;
-    }
-    const cleanMonth = targetMonthKey || currentMonthKey;
-    const nowIso = new Date().toISOString();
-    const targetId = `tgt_${teacherId}_${targetStudentId}_${cleanMonth}`;
-    const entry = {
-      id: targetId,
-      teacherId,
-      studentId: targetStudentId,
-      monthKey: cleanMonth,
-      title: targetTitle.trim() || `مستهدف ${formatMonthKeyArabic(cleanMonth)}`,
-      plan: targetPlan.trim(),
-      updatedAt: nowIso,
-      createdAt: nowIso,
-    };
-
-    savingLockRef.current = true;
-    setState((prev) => {
-      const nextDeleted = { ...(prev.deletedTargets || {}) };
-      delete nextDeleted[targetId];
-      const others = prev.monthlyTargets.filter(
-        (t) =>
-          !(
-            t.studentId === targetStudentId &&
-            t.monthKey === cleanMonth &&
-            t.teacherId === teacherId
-          )
-      );
-      const next = {
-        ...prev,
-        monthlyTargets: [entry, ...others],
-        deletedTargets: nextDeleted,
-      };
-      saveCloudState(next)
-        .catch(() => {})
-        .finally(() => {
-          savingLockRef.current = false;
-        });
-      return next;
-    });
-
-    setTargetTitle("");
-    setTargetPlan("");
-    showToast("تم حفظ تقرير المستهدف الشهري وإرساله لولي الأمر فوراً", "success");
-  };
-
-  const handleDeleteMonthlyTarget = async (id) => {
-    const nowIso = new Date().toISOString();
-    savingLockRef.current = true;
-    const nextState = {
-      ...stateRef.current,
-      monthlyTargets: stateRef.current.monthlyTargets.filter((t) => t.id !== id),
-      deletedTargets: {
-        ...(stateRef.current.deletedTargets || {}),
-        [id]: nowIso,
-      },
-    };
-    setState(nextState);
-    try {
-      await saveCloudState(nextState);
-      setCloudStatus("online");
-      showToast("تم حذف التقرير الشهري نهائياً من عند المعلم وولي الأمر", "info");
-    } catch {
-      setCloudStatus("local");
-      showToast("تم الحذف محلياً؛ تحقق من الاتصال لإتمام الحذف السحابي", "warning");
-    } finally {
-      savingLockRef.current = false;
-    }
-  };
-
   const copyToClipboard = async (text) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -1077,7 +1002,11 @@ export default function App() {
   // Record editing & deletion
   const startEditingRecord = (rec) => {
     setEditingRecordId(rec.id);
-    setRecEditDurationMins(Number(rec.durationMins) || 0);
+    const savedMins = Number(rec.durationMins) || 30;
+    const closestOption = DURATION_OPTIONS.some((o) => o.value === savedMins)
+      ? savedMins
+      : 30;
+    setRecEditDurationMins(closestOption);
     setRecEditAttendance(rec.attendance || "present");
     setRecEditTopic(rec.topic || "");
     setRecEditHomework(rec.homework || "");
@@ -1132,7 +1061,6 @@ export default function App() {
       const firstStudent = state.students.find((s) => s.teacherId === found.id);
       if (firstStudent) {
         setSessionStudentId(firstStudent.id);
-        setTargetStudentId(firstStudent.id);
       }
       showToast(`أهلاً بك يا معلم ${found.name}`, "success");
     } else {
@@ -1404,19 +1332,13 @@ export default function App() {
       .filter((r) => countsTowardsHours(r.attendance))
       .reduce((sum, r) => sum + (Number(r.durationMins) || 0), 0);
     const latest = stdRecords[0];
-    const currentTarget = state.monthlyTargets.find(
-      (t) => t.studentId === student.id && t.monthKey === currentMonthKey
-    );
 
     return [
       `📖 تقرير متابعة — منصة مركز رسالة القرآن التعليمية`,
-      `• الطالب: ${student.name} (كود: ${student.code})`,
+      `• الطالب: ${student.name}`,
       `• المعلم: ${tch?.name || "غير محدد"}`,
       `• إجمالي الحصص: ${stdRecords.length} | حضور: ${presentCount} | غياب: ${absentCount}`,
       `• إجمالي مدة الحصص المحتسبة: ${formatDuration(totalMins)}`,
-      currentTarget
-        ? `• المستهدف الشهري (${formatMonthKeyArabic(currentTarget.monthKey)}): ${currentTarget.title} — ${currentTarget.plan}`
-        : "",
       latest
         ? `• آخر حصة: ${latest.topic || "متابعة"} (${formatDateTimeDisplay(latest.date)})`
         : "",
@@ -1703,7 +1625,7 @@ export default function App() {
                       دخول الطالب بالكود
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل الكود الخاص بك لعرض حصصك، روابط الدخول، المستهدف الشهري، وواجباتك.
+                      أدخل الكود الخاص بك لعرض حصصك، روابط الدخول، وواجباتك.
                     </p>
                   </div>
                 </div>
@@ -1794,7 +1716,7 @@ export default function App() {
                       متابعة ولي الأمر (تقارير الطالب)
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل كود ولي الأمر للاطلاع على تقارير الطالب، المستهدف الشهري، والتواصل مع الإدارة.
+                      أدخل كود ولي الأمر للاطلاع على تقارير الطالب والتواصل مع الإدارة.
                     </p>
                   </div>
                 </div>
@@ -1842,15 +1764,7 @@ export default function App() {
                       }`}
                     >
                       <FileText className="w-4 h-4" />
-                      <span>
-                        التقارير والمستهدف الشهري (
-                        {
-                          state.monthlyTargets.filter(
-                            (t) => t.studentId === loggedInParentStudent.id
-                          ).length
-                        }
-                        )
-                      </span>
+                      <span>تقارير الطالب</span>
                     </button>
                     <button
                       type="button"
@@ -1939,7 +1853,7 @@ export default function App() {
                       دخول المعلم بالكود
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل الكود الذي أرسلته لك الإدارة لعرض طلابك، جدولك، المستهدف الشهري، والتقارير.
+                      أدخل الكود الذي أرسلته لك الإدارة لعرض طلابك، جدولك، وتقارير الحصص.
                     </p>
                   </div>
                 </div>
@@ -2053,7 +1967,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Teacher Sub-tabs */}
+                  {/* Teacher Sub-tabs (بدون التقرير الشهري) */}
                   <div className="mt-5 pt-4 border-t border-stone-100 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -2079,22 +1993,10 @@ export default function App() {
                       <Calendar className="w-4 h-4" />
                       <span>الجدول</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setTeacherTab("targets")}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
-                        teacherTab === "targets"
-                          ? "bg-[#12463a] text-white shadow-sm"
-                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
-                      }`}
-                    >
-                      <Target className="w-4 h-4" />
-                      <span>تقرير المستهدف الشهري</span>
-                    </button>
                   </div>
 
                   {/* Teacher Stats (Current Month) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-5">
                     <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
                       <div className="text-xs text-[#12463a] font-bold">
                         ساعات الشهر الحالي ({formatMonthKeyArabic(currentMonthKey)})
@@ -2118,289 +2020,141 @@ export default function App() {
                         طالب
                       </div>
                     </div>
-                    <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4">
-                      <div className="text-xs text-[#12463a] font-bold">
-                        المستهدفات الشهرية المسجلة
-                      </div>
-                      <div className="text-base font-bold text-stone-900 mt-1">
-                        {
-                          state.monthlyTargets.filter(
-                            (t) => t.teacherId === loggedInTeacher.id
-                          ).length
-                        }{" "}
-                        مستهدف
-                      </div>
-                    </div>
                   </div>
                 </div>
 
-                {teacherTab === "targets" ? (
-                  <div className="space-y-6">
-                    <form
-                      onSubmit={(e) =>
-                        handleSaveMonthlyTarget(e, loggedInTeacher.id)
-                      }
-                      className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4"
-                    >
-                      <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
-                        <Target className="w-5 h-5 text-[#12463a]" />
-                        <span>إضافة / تحديث تقرير المستهدف الشهري للطالب</span>
-                      </h3>
-                      <p className="text-xs text-stone-500">
-                        ضع خطة ما ستقوم بفعله مع الطالب طوال الشهر (حفظ، مراجعة، أحكام تجويد...) ليظهر للطالب وولي الأمر فوراً.
-                      </p>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-xs font-bold text-stone-700 mb-1">
-                            الطالب *
-                          </label>
-                          <select
-                            value={targetStudentId}
-                            onChange={(e) => setTargetStudentId(e.target.value)}
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm font-semibold"
-                          >
-                            <option value="">اختر الطالب</option>
-                            {state.students
-                              .filter((s) => s.teacherId === loggedInTeacher.id)
-                              .map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.name} ({s.code})
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-stone-700 mb-1">
-                            الشهر
-                          </label>
-                          <input
-                            type="month"
-                            value={targetMonthKey}
-                            onChange={(e) => setTargetMonthKey(e.target.value)}
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm font-mono font-bold"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-stone-700 mb-1">
-                            عنوان المستهدف
-                          </label>
-                          <input
-                            type="text"
-                            value={targetTitle}
-                            onChange={(e) => setTargetTitle(e.target.value)}
-                            placeholder="مثال: إتمام جزء عم ومراجعة البقرة"
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-stone-700 mb-1">
-                          تفاصيل الخطة الشهرية مع الطالب
-                        </label>
-                        <textarea
-                          rows={3}
-                          value={targetPlan}
-                          onChange={(e) => setTargetPlan(e.target.value)}
-                          placeholder="اكتب ما سيتم إنجازه مع الطالب خلال الشهر..."
-                          className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                        />
-                      </div>
-
-                      <button
-                        type="submit"
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-5 py-2.5 text-sm font-bold shadow-sm transition"
-                      >
-                        <Save className="w-4 h-4" />
-                        <span>حفظ وإرسال المستهدف لولي الأمر</span>
-                      </button>
-                    </form>
-
-                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
-                      <h4 className="text-sm font-extrabold text-stone-900">
-                        المستهدفات الشهرية المسجلة لطلابك
-                      </h4>
-                      {state.monthlyTargets.filter(
-                        (t) => t.teacherId === loggedInTeacher.id
-                      ).length === 0 ? (
-                        <p className="text-xs text-stone-400">
-                          لا توجد مستهدفات شهرية مسجلة بعد.
-                        </p>
-                      ) : (
-                        <div className="space-y-3">
-                          {state.monthlyTargets
-                            .filter((t) => t.teacherId === loggedInTeacher.id)
-                            .map((tgt) => {
-                              const std = getStudentById(tgt.studentId);
-                              return (
-                                <div
-                                  key={tgt.id}
-                                  className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3"
-                                >
-                                  <div className="space-y-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="font-bold text-sm text-stone-900">
-                                        {std?.name || "طالب"}
-                                      </span>
-                                      <span className="rounded-full bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-xs font-bold">
-                                        {formatMonthKeyArabic(tgt.monthKey)}
-                                      </span>
-                                    </div>
-                                    <div className="text-xs font-bold text-amber-950">
-                                      {tgt.title}
-                                    </div>
-                                    {tgt.plan && (
-                                      <p className="text-xs text-stone-600 leading-relaxed">
-                                        {tgt.plan}
-                                      </p>
-                                    )}
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleDeleteMonthlyTarget(tgt.id)
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold shrink-0"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    <span>حذف</span>
-                                  </button>
-                                </div>
-                              );
-                            })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : teacherTab === "schedule" ? (
+                {teacherTab === "schedule" ? (
                   <div className="space-y-4">
-                    <div className="bg-amber-50/90 rounded-2xl border border-amber-300/70 px-4 py-3 text-xs font-semibold text-amber-950 flex items-center justify-between gap-2">
-                      <span>
-                        جدولك مُعد بواسطة الإدارة — يمكنك عرض المواعيد والطلاب والدخول مباشرة إلى الحصة.
-                      </span>
-                      <span className="font-bold text-[#12463a] shrink-0">
+                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-extrabold text-stone-900">
+                          الجدول الأسبوعي للمعلم
+                        </h3>
+                        <p className="text-xs text-stone-500 mt-0.5">
+                          منظم حسب أيام الأسبوع • اليوم المميز: {todayArabicName}
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center rounded-full bg-[#12463a]/10 text-[#12463a] px-3 py-1 text-xs font-bold shrink-0">
                         عرض فقط
                       </span>
                     </div>
 
-                    {DAYS_OF_WEEK.map((dayName) => {
-                      const dayLessons = state.schedules.filter(
-                        (item) =>
-                          item.teacherId === loggedInTeacher.id &&
-                          item.day === dayName
-                      );
-                      const isToday = dayName === todayArabicName;
-                      return (
-                        <div
-                          key={dayName}
-                          className={`bg-white rounded-3xl shadow-sm border p-5 space-y-3 ${
-                            isToday
-                              ? "border-amber-400 ring-2 ring-amber-200/70"
-                              : "border-amber-900/15"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-                            <div className="flex items-center gap-2">
-                              <span className="text-base font-extrabold text-stone-900">
-                                {dayName}
-                              </span>
-                              {isToday && (
-                                <span className="rounded-full bg-amber-400/20 text-amber-950 border border-amber-400/40 px-2.5 py-0.5 text-[11px] font-bold">
-                                  اليوم
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {DAYS_OF_WEEK.map((dayName) => {
+                        const dayLessons = state.schedules.filter(
+                          (item) =>
+                            item.teacherId === loggedInTeacher.id &&
+                            item.day === dayName
+                        );
+                        const isToday = dayName === todayArabicName;
+                        return (
+                          <div
+                            key={dayName}
+                            className={`bg-white rounded-3xl shadow-sm border p-5 flex flex-col gap-3 ${
+                              isToday
+                                ? "border-amber-400 ring-2 ring-amber-200/70"
+                                : "border-amber-900/15"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-extrabold text-stone-900">
+                                  {dayName}
                                 </span>
-                              )}
+                                {isToday && (
+                                  <span className="rounded-full bg-amber-400/25 text-amber-950 border border-amber-400/50 px-2.5 py-0.5 text-[10px] font-bold">
+                                    اليوم
+                                  </span>
+                                )}
+                              </div>
+                              <span className="rounded-full bg-[#fbf9f5] border border-stone-200 px-2.5 py-0.5 text-[11px] font-bold text-stone-600">
+                                {dayLessons.length} حصص
+                              </span>
                             </div>
-                            <span className="text-xs font-semibold text-stone-500">
-                              {dayLessons.length} حصص
-                            </span>
-                          </div>
 
-                          {dayLessons.length === 0 ? (
-                            <p className="text-xs text-stone-400 py-1">
-                              لا توجد حصص مجدولة في يوم {dayName}.
-                            </p>
-                          ) : (
-                            <div className="space-y-2.5">
-                              {dayLessons.map((item) => {
-                                const stdObj = getStudentById(item.studentId);
-                                const zLink =
-                                  item.zoomUrl ||
-                                  getStudentZoomLink(stdObj) ||
-                                  loggedInTeacher.zoomUrl ||
-                                  "";
-                                const mLink = loggedInTeacher.meetUrl || "";
-                                return (
-                                  <div
-                                    key={item.id}
-                                    className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                                  >
-                                    <div className="space-y-1">
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-[#12463a]">
+                            {dayLessons.length === 0 ? (
+                              <p className="text-xs text-stone-400 py-3 text-center bg-[#fbf9f5] rounded-2xl">
+                                لا توجد حصص مجدولة
+                              </p>
+                            ) : (
+                              <div className="space-y-2.5">
+                                {dayLessons.map((item) => {
+                                  const stdObj = getStudentById(item.studentId);
+                                  const zLink =
+                                    item.zoomUrl ||
+                                    getStudentZoomLink(stdObj) ||
+                                    loggedInTeacher.zoomUrl ||
+                                    "";
+                                  const mLink = loggedInTeacher.meetUrl || "";
+                                  return (
+                                    <div
+                                      key={item.id}
+                                      className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2.5"
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-sm font-extrabold text-stone-900">
+                                          {item.studentName || "حلقة عامة"}
+                                        </span>
+                                        <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-[11px] font-bold text-[#12463a]">
                                           <Clock className="w-3 h-3 text-amber-600" />
                                           {format12hRange(item)}
                                         </span>
-                                        <span className="text-sm font-bold text-stone-900">
-                                          {item.studentName || "حلقة عامة"}
-                                        </span>
                                       </div>
+
                                       <div className="text-xs text-stone-600">
-                                        الدرس / الموضوع:{" "}
+                                        الدرس:{" "}
                                         <span className="font-semibold text-stone-800">
                                           {item.lesson}
                                         </span>
                                       </div>
-                                    </div>
 
-                                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                      {zLink && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            startMeetingSession({
-                                              actorRole: "teacher",
-                                              teacherId: loggedInTeacher.id,
-                                              studentId: item.studentId,
-                                              meetingUrl: zLink,
-                                              platformName: "Zoom",
-                                            })
-                                          }
-                                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3.5 py-2 text-xs font-bold transition"
-                                        >
-                                          <Video className="w-3.5 h-3.5" />
-                                          <span>دخول Zoom</span>
-                                        </button>
-                                      )}
-                                      {mLink && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            startMeetingSession({
-                                              actorRole: "teacher",
-                                              teacherId: loggedInTeacher.id,
-                                              studentId: item.studentId,
-                                              meetingUrl: mLink,
-                                              platformName: "Google Meet",
-                                            })
-                                          }
-                                          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-3.5 py-2 text-xs font-bold transition"
-                                        >
-                                          <Video className="w-3.5 h-3.5" />
-                                          <span>دخول Meet</span>
-                                        </button>
-                                      )}
+                                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                                        {zLink && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              startMeetingSession({
+                                                actorRole: "teacher",
+                                                teacherId: loggedInTeacher.id,
+                                                studentId: item.studentId,
+                                                meetingUrl: zLink,
+                                                platformName: "Zoom",
+                                              })
+                                            }
+                                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3 py-1.5 text-xs font-bold transition"
+                                          >
+                                            <Video className="w-3.5 h-3.5" />
+                                            <span>Zoom</span>
+                                          </button>
+                                        )}
+                                        {mLink && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              startMeetingSession({
+                                                actorRole: "teacher",
+                                                teacherId: loggedInTeacher.id,
+                                                studentId: item.studentId,
+                                                meetingUrl: mLink,
+                                                platformName: "Google Meet",
+                                              })
+                                            }
+                                            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-3 py-1.5 text-xs font-bold transition"
+                                          >
+                                            <Video className="w-3.5 h-3.5" />
+                                            <span>Meet</span>
+                                          </button>
+                                        )}
+                                      </div>
                                     </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 ) : (
                   <>
@@ -2430,21 +2184,15 @@ export default function App() {
                                   key={std.id}
                                   className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 flex flex-col justify-between gap-3"
                                 >
-                                  <div>
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="font-bold text-stone-900">
-                                        {std.name}
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-bold text-stone-900">
+                                      {std.name}
+                                    </span>
+                                    {std.age && (
+                                      <span className="text-xs text-stone-500 bg-white border border-stone-200 rounded-lg px-2.5 py-0.5">
+                                        {std.age}
                                       </span>
-                                      <span className="text-xs font-mono bg-white border border-stone-200 rounded-lg px-2.5 py-1 text-stone-700">
-                                        {std.code}
-                                      </span>
-                                    </div>
-                                    <p className="text-xs text-stone-500 mt-1">
-                                      كود ولي الأمر:{" "}
-                                      <span className="font-mono font-semibold text-stone-700">
-                                        {std.parentCode || "—"}
-                                      </span>
-                                    </p>
+                                    )}
                                   </div>
                                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-200/70">
                                     <button
@@ -2523,7 +2271,7 @@ export default function App() {
                               .filter((s) => s.teacherId === loggedInTeacher.id)
                               .map((s) => (
                                 <option key={s.id} value={s.id}>
-                                  {s.name} ({s.code})
+                                  {s.name}
                                 </option>
                               ))}
                           </select>
@@ -2614,17 +2362,21 @@ export default function App() {
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="block text-xs font-bold text-stone-700 mb-1">
-                              مدة الحصة (بالدقائق)
+                              مدة الحصة
                             </label>
-                            <input
-                              type="number"
-                              min="0"
+                            <select
                               value={sessionDurationMins}
                               onChange={(e) =>
-                                setSessionDurationMins(e.target.value)
+                                setSessionDurationMins(Number(e.target.value))
                               }
-                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
-                            />
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                            >
+                              {DURATION_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
                           </div>
 
                           <div>
@@ -3136,92 +2888,110 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Monthly Archive */}
+                    {/* Monthly Archive (Collapsible) */}
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
-                      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-stone-100 pb-3">
+                      <button
+                        type="button"
+                        onClick={() => setAdminArchiveOpen((prev) => !prev)}
+                        className="w-full flex items-center justify-between gap-3 text-right"
+                      >
                         <div>
                           <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
                             <Archive className="w-5 h-5 text-[#12463a]" />
                             <span>أرشيف الساعات الشهري (شهر بشهر)</span>
+                            <span className="rounded-full bg-[#fbf9f5] border border-stone-200 px-2.5 py-0.5 text-xs font-bold text-stone-600">
+                              {state.monthlyArchives.length}
+                            </span>
                           </h3>
                           <p className="text-xs text-stone-500 mt-0.5">
                             يُحسب الحضور والغياب فقط في الساعات، وتُحفظ الأشهر المؤرشفة حتى يوم 6 من الشهر التالي.
                           </p>
                         </div>
+                        {adminArchiveOpen ? (
+                          <ChevronUp className="w-5 h-5 text-stone-500 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-5 h-5 text-stone-500 shrink-0" />
+                        )}
+                      </button>
 
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="month"
-                            value={archiveMonthKey}
-                            onChange={(e) => setArchiveMonthKey(e.target.value)}
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2 text-xs font-mono font-bold"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleArchiveMonth(archiveMonthKey)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2 text-xs font-bold transition"
-                          >
-                            <Archive className="w-3.5 h-3.5" />
-                            <span>أرشفة الشهر وتصفير العداد</span>
-                          </button>
-                        </div>
-                      </div>
+                      {adminArchiveOpen && (
+                        <div className="pt-3 border-t border-stone-100 space-y-4">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="month"
+                              value={archiveMonthKey}
+                              onChange={(e) => setArchiveMonthKey(e.target.value)}
+                              className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2 text-xs font-mono font-bold"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleArchiveMonth(archiveMonthKey)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-4 py-2 text-xs font-bold transition"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                              <span>أرشفة الشهر وتصفير العداد</span>
+                            </button>
+                          </div>
 
-                      {state.monthlyArchives.length === 0 ? (
-                        <p className="text-xs text-stone-400 py-2">
-                          لا توجد أشهر مؤرشفة حالياً.
-                        </p>
-                      ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {state.monthlyArchives.map((arch) => {
-                            const deadline = getNextMonthGraceDeadline(
-                              arch.monthKey
-                            );
-                            return (
-                              <div
-                                key={arch.id}
-                                className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 space-y-3"
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <div>
-                                    <div className="font-extrabold text-sm text-[#12463a]">
-                                      {formatMonthKeyArabic(arch.monthKey)}
-                                    </div>
-                                    {deadline && (
-                                      <div className="text-[11px] text-amber-900">
-                                        حذف تلقائي:{" "}
-                                        {deadline.toLocaleDateString("ar-EG")}
-                                      </div>
-                                    )}
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteArchive(arch.id)}
-                                    className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1 text-xs font-bold"
+                          {state.monthlyArchives.length === 0 ? (
+                            <p className="text-xs text-stone-400 py-2">
+                              لا توجد أشهر مؤرشفة حالياً.
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              {state.monthlyArchives.map((arch) => {
+                                const deadline = getNextMonthGraceDeadline(
+                                  arch.monthKey
+                                );
+                                return (
+                                  <div
+                                    key={arch.id}
+                                    className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 space-y-3"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    <span>حذف</span>
-                                  </button>
-                                </div>
-
-                                <div className="space-y-1.5 text-xs">
-                                  {(arch.breakdown || []).map((row) => (
-                                    <div
-                                      key={row.teacherId}
-                                      className="flex items-center justify-between rounded-xl bg-white border border-stone-200/70 px-3 py-2"
-                                    >
-                                      <span className="font-bold text-stone-800">
-                                        {row.teacherName}
-                                      </span>
-                                      <span className="font-bold text-[#12463a]">
-                                        {formatDuration(row.totalMins)}
-                                      </span>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div>
+                                        <div className="font-extrabold text-sm text-[#12463a]">
+                                          {formatMonthKeyArabic(arch.monthKey)}
+                                        </div>
+                                        {deadline && (
+                                          <div className="text-[11px] text-amber-900">
+                                            حذف تلقائي:{" "}
+                                            {deadline.toLocaleDateString("ar-EG")}
+                                          </div>
+                                        )}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleDeleteArchive(arch.id)
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1 text-xs font-bold"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <span>حذف</span>
+                                      </button>
                                     </div>
-                                  ))}
-                                </div>
-                              </div>
-                            );
-                          })}
+
+                                    <div className="space-y-1.5 text-xs">
+                                      {(arch.breakdown || []).map((row) => (
+                                        <div
+                                          key={row.teacherId}
+                                          className="flex items-center justify-between rounded-xl bg-white border border-stone-200/70 px-3 py-2"
+                                        >
+                                          <span className="font-bold text-stone-800">
+                                            {row.teacherName}
+                                          </span>
+                                          <span className="font-bold text-[#12463a]">
+                                            {formatDuration(row.totalMins)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -3673,147 +3443,179 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Admin Records & Hours Management */}
+                    {/* Admin Records & Hours Management (Collapsible by Arrow) */}
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-stone-100 pb-3">
+                      <button
+                        type="button"
+                        onClick={() => setAdminRecordsOpen((prev) => !prev)}
+                        className="w-full flex items-center justify-between gap-3 text-right"
+                      >
                         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
                           <FileText className="w-5 h-5 text-[#12463a]" />
                           <span>سجلات الحصص والساعات</span>
+                          <span className="rounded-full bg-[#fbf9f5] border border-stone-200 px-2.5 py-0.5 text-xs font-bold text-stone-600">
+                            {state.records.length}
+                          </span>
                         </h3>
-                        <input
-                          type="text"
-                          value={adminRecordFilter}
-                          onChange={(e) => setAdminRecordFilter(e.target.value)}
-                          placeholder="فلترة..."
-                          className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-1.5 text-xs font-medium sm:w-64"
-                        />
-                      </div>
+                        {adminRecordsOpen ? (
+                          <ChevronUp className="w-5 h-5 text-stone-500 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-5 h-5 text-stone-500 shrink-0" />
+                        )}
+                      </button>
 
-                      <div className="space-y-3">
-                        {adminFilteredRecords.map((rec) => {
-                          const isEditingThis = editingRecordId === rec.id;
-                          const tchName =
-                            getTeacherById(rec.teacherId)?.name ||
-                            rec.teacherName ||
-                            "معلم";
-                          const stdName =
-                            getStudentById(rec.studentId)?.name ||
-                            rec.studentName ||
-                            "طالب";
+                      {adminRecordsOpen && (
+                        <div className="pt-3 border-t border-stone-100 space-y-4">
+                          <div className="flex justify-end">
+                            <input
+                              type="text"
+                              value={adminRecordFilter}
+                              onChange={(e) =>
+                                setAdminRecordFilter(e.target.value)
+                              }
+                              placeholder="فلترة بالمعلم أو الطالب..."
+                              className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-1.5 text-xs font-medium w-full sm:w-64"
+                            />
+                          </div>
 
-                          return (
-                            <div
-                              key={rec.id}
-                              className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 space-y-3"
-                            >
-                              {isEditingThis ? (
-                                <form
-                                  onSubmit={(e) =>
-                                    handleSaveRecordEdit(e, rec.id)
-                                  }
-                                  className="space-y-3"
+                          <div className="space-y-3">
+                            {adminFilteredRecords.map((rec) => {
+                              const isEditingThis = editingRecordId === rec.id;
+                              const tchName =
+                                getTeacherById(rec.teacherId)?.name ||
+                                rec.teacherName ||
+                                "معلم";
+                              const stdName =
+                                getStudentById(rec.studentId)?.name ||
+                                rec.studentName ||
+                                "طالب";
+
+                              return (
+                                <div
+                                  key={rec.id}
+                                  className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 space-y-3"
                                 >
-                                  <div className="flex items-center justify-between text-xs font-bold text-[#12463a]">
-                                    <span>
-                                      تعديل سجل: {stdName} ({tchName})
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={cancelEditingRecord}
-                                      className="text-stone-500 inline-flex items-center gap-1"
+                                  {isEditingThis ? (
+                                    <form
+                                      onSubmit={(e) =>
+                                        handleSaveRecordEdit(e, rec.id)
+                                      }
+                                      className="space-y-3"
                                     >
-                                      <X className="w-3.5 h-3.5" />
-                                      <span>إلغاء</span>
-                                    </button>
-                                  </div>
-                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      value={recEditDurationMins}
-                                      onChange={(e) =>
-                                        setRecEditDurationMins(e.target.value)
-                                      }
-                                      className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
-                                    />
-                                    <select
-                                      value={recEditAttendance}
-                                      onChange={(e) =>
-                                        setRecEditAttendance(e.target.value)
-                                      }
-                                      className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
-                                    >
-                                      <option value="present">حاضر</option>
-                                      <option value="absent">غائب</option>
-                                      <option value="teacher_excuse">
-                                        اعتذار المعلم
-                                      </option>
-                                      <option value="student_excuse">
-                                        اعتذار الطالب
-                                      </option>
-                                      <option value="cancelled">ملغي</option>
-                                    </select>
-                                    <input
-                                      type="text"
-                                      value={recEditTopic}
-                                      onChange={(e) =>
-                                        setRecEditTopic(e.target.value)
-                                      }
-                                      className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
-                                    />
-                                  </div>
-                                  <button
-                                    type="submit"
-                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] text-white px-4 py-2 text-xs font-bold"
-                                  >
-                                    <Save className="w-3.5 h-3.5" />
-                                    <span>حفظ التعديل</span>
-                                  </button>
-                                </form>
-                              ) : (
-                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                                  <div className="space-y-1 text-xs">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="font-bold text-sm text-stone-900">
-                                        {stdName}
-                                      </span>
-                                      <span className="rounded-full bg-white border border-stone-200 px-2.5 py-0.5 text-[11px] font-semibold">
-                                        {ATTENDANCE_LABELS[rec.attendance] ||
-                                          "حاضر"}
-                                      </span>
-                                      <span className="rounded-full bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-[11px] font-bold">
-                                        {countsTowardsHours(rec.attendance)
-                                          ? formatDuration(rec.durationMins)
-                                          : "0 دقيقة (لا تُحتسب)"}
-                                      </span>
+                                      <div className="flex items-center justify-between text-xs font-bold text-[#12463a]">
+                                        <span>
+                                          تعديل سجل: {stdName} ({tchName})
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={cancelEditingRecord}
+                                          className="text-stone-500 inline-flex items-center gap-1"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                          <span>إلغاء</span>
+                                        </button>
+                                      </div>
+                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                        <select
+                                          value={recEditDurationMins}
+                                          onChange={(e) =>
+                                            setRecEditDurationMins(
+                                              Number(e.target.value)
+                                            )
+                                          }
+                                          className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+                                        >
+                                          {DURATION_OPTIONS.map((opt) => (
+                                            <option
+                                              key={opt.value}
+                                              value={opt.value}
+                                            >
+                                              {opt.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <select
+                                          value={recEditAttendance}
+                                          onChange={(e) =>
+                                            setRecEditAttendance(e.target.value)
+                                          }
+                                          className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+                                        >
+                                          <option value="present">حاضر</option>
+                                          <option value="absent">غائب</option>
+                                          <option value="teacher_excuse">
+                                            اعتذار المعلم
+                                          </option>
+                                          <option value="student_excuse">
+                                            اعتذار الطالب
+                                          </option>
+                                          <option value="cancelled">ملغي</option>
+                                        </select>
+                                        <input
+                                          type="text"
+                                          value={recEditTopic}
+                                          onChange={(e) =>
+                                            setRecEditTopic(e.target.value)
+                                          }
+                                          className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                                        />
+                                      </div>
+                                      <button
+                                        type="submit"
+                                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] text-white px-4 py-2 text-xs font-bold"
+                                      >
+                                        <Save className="w-3.5 h-3.5" />
+                                        <span>حفظ التعديل</span>
+                                      </button>
+                                    </form>
+                                  ) : (
+                                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                                      <div className="space-y-1 text-xs">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="font-bold text-sm text-stone-900">
+                                            {stdName}
+                                          </span>
+                                          <span className="rounded-full bg-white border border-stone-200 px-2.5 py-0.5 text-[11px] font-semibold">
+                                            {ATTENDANCE_LABELS[rec.attendance] ||
+                                              "حاضر"}
+                                          </span>
+                                          <span className="rounded-full bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-[11px] font-bold">
+                                            {countsTowardsHours(rec.attendance)
+                                              ? formatDuration(rec.durationMins)
+                                              : "0 دقيقة (لا تُحتسب)"}
+                                          </span>
+                                        </div>
+                                        <div className="text-stone-600">
+                                          المعلم: {tchName} •{" "}
+                                          {formatDateTimeDisplay(rec.date)}
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => startEditingRecord(rec)}
+                                          className="rounded-xl bg-amber-400/20 text-amber-950 border border-amber-400/40 px-3 py-1.5 text-xs font-bold"
+                                        >
+                                          تعديل
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleDeleteRecord(rec.id)
+                                          }
+                                          className="rounded-xl bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
+                                        >
+                                          حذف
+                                        </button>
+                                      </div>
                                     </div>
-                                    <div className="text-stone-600">
-                                      المعلم: {tchName} •{" "}
-                                      {formatDateTimeDisplay(rec.date)}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => startEditingRecord(rec)}
-                                      className="rounded-xl bg-amber-400/20 text-amber-950 border border-amber-400/40 px-3 py-1.5 text-xs font-bold"
-                                    >
-                                      تعديل
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteRecord(rec.id)}
-                                      className="rounded-xl bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
-                                    >
-                                      حذف
-                                    </button>
-                                  </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </>
                 )}
@@ -3941,9 +3743,6 @@ function ParentReportsView({
                 <FileText className="w-3.5 h-3.5" />
                 تقارير الطالب: {student.name}
               </span>
-              <span className="inline-flex items-center rounded-full bg-stone-100 text-stone-700 px-3 py-1 text-xs font-mono font-semibold">
-                {student.code}
-              </span>
               {teacher && (
                 <span className="inline-flex items-center rounded-full bg-amber-500/15 text-amber-900 border border-amber-400/30 px-3 py-1 text-xs font-semibold">
                   المعلم: {teacher.name}
@@ -3986,17 +3785,13 @@ function ParentReportsView({
         </div>
       </div>
 
-      <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
-        <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
-          <Target className="w-5 h-5 text-[#12463a]" />
-          <span>تقرير المستهدف الشهري ({targets.length})</span>
-        </h3>
-        {targets.length === 0 ? (
-          <p className="text-xs text-stone-400 bg-[#fbf9f5] rounded-2xl p-4">
-            لم يضف المعلم مستهدفاً شهرياً بعد.
-          </p>
-        ) : (
-          targets.map((tgt) => (
+      {targets.length > 0 && (
+        <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
+          <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+            <Target className="w-5 h-5 text-[#12463a]" />
+            <span>مستهدفات سابقة</span>
+          </h3>
+          {targets.map((tgt) => (
             <div
               key={tgt.id}
               className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 space-y-1"
@@ -4010,9 +3805,9 @@ function ParentReportsView({
                 </p>
               )}
             </div>
-          ))
-        )}
-      </div>
+          ))}
+        </div>
+      )}
 
       <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
@@ -4097,9 +3892,6 @@ function StudentPortalView({
                 <GraduationCap className="w-3.5 h-3.5" />
                 الطالب: {student.name}
               </span>
-              <span className="inline-flex items-center rounded-full bg-stone-100 text-stone-700 px-3 py-1 text-xs font-mono font-semibold">
-                {student.code}
-              </span>
               {teacher && (
                 <span className="inline-flex items-center rounded-full bg-amber-500/15 text-amber-900 border border-amber-400/30 px-3 py-1 text-xs font-semibold">
                   المعلم: {teacher.name}
@@ -4177,7 +3969,7 @@ function StudentPortalView({
         <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
           <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
             <Target className="w-5 h-5 text-[#12463a]" />
-            <span>المستهدف الشهري مع المعلم</span>
+            <span>مستهدفات سابقة</span>
           </h3>
           {targets.map((tgt) => (
             <div
