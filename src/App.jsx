@@ -669,7 +669,7 @@ export default function App() {
     setStudentZoom(selectedTeacher?.zoomUrl || "");
   }, [studentTeacherId, state.teachers, studentZoomCustom]);
 
-  // إرسال تلقائي للتنبيهات قبل 10 دقائق للمعلم والطالب (من الحصص المجدولة والجدول الأسبوعي)
+  // تنبيه تلقائي في الخلفية من المنصة قبل 10 دقائق لأي حصة (بدون أي واجهة أو جدول للمعلم)
   useEffect(() => {
     const tenMinsMs = 10 * 60 * 1000;
     const existingKeys = new Set(
@@ -1545,20 +1545,6 @@ export default function App() {
     [state.students, loggedInParentStudentId]
   );
 
-  const teacherReminders = useMemo(() => {
-    if (!loggedInTeacherId) return [];
-    return (state.notifications || [])
-      .filter((n) => n.teacherId === loggedInTeacherId)
-      .slice(0, 6);
-  }, [state.notifications, loggedInTeacherId]);
-
-  const studentReminders = useMemo(() => {
-    if (!loggedInStudentId) return [];
-    return (state.notifications || [])
-      .filter((n) => n.studentId === loggedInStudentId)
-      .slice(0, 6);
-  }, [state.notifications, loggedInStudentId]);
-
   const liveElapsedMinutes = liveSession
     ? Math.max(0, Math.floor((nowTick - liveSession.startedAt) / 60000))
     : 0;
@@ -1808,7 +1794,6 @@ export default function App() {
                 targets={state.monthlyTargets.filter(
                   (t) => t.studentId === loggedInStudent.id
                 )}
-                reminders={studentReminders}
                 onStartZoom={() =>
                   startMeetingSession({
                     actorRole: "student",
@@ -2158,40 +2143,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* صندوق التنبيهات التلقائية قبل 10 دقائق */}
-                <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-extrabold text-stone-900 flex items-center gap-2">
-                      <Bell className="w-4 h-4 text-amber-600" />
-                      <span>تنبيهات الحصص التلقائية (قبل 10 دقائق)</span>
-                    </h3>
-                    <span className="rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold">
-                      إرسال تلقائي من المنصة
-                    </span>
-                  </div>
-                  {teacherReminders.length === 0 ? (
-                    <p className="text-xs text-stone-500 bg-[#fbf9f5] rounded-2xl p-3">
-                      تُرسل المنصة التنبيه تلقائياً للمعلم والطالب قبل موعد الحصة بـ 10 دقائق بدون أي تدخل يدوي.
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {teacherReminders.map((rem) => (
-                        <div
-                          key={rem.id}
-                          className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 px-4 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
-                        >
-                          <span className="font-semibold text-stone-800">
-                            {rem.message}
-                          </span>
-                          <span className="text-[11px] text-stone-400 shrink-0">
-                            {formatDateTimeDisplay(rem.createdAt)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
                 {teacherTab === "schedule" ? (
                   <div className="space-y-4">
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -2423,7 +2374,7 @@ export default function App() {
                       >
                         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
                           <Bell className="w-5 h-5 text-amber-600" />
-                          <span>جدولة حصة (تنبيه تلقائي قبل 10 دقائق)</span>
+                          <span>جدولة حصة</span>
                         </h3>
 
                         <div>
@@ -4066,7 +4017,6 @@ function StudentPortalView({
   records,
   sessions,
   targets,
-  reminders = [],
   onStartZoom,
   onStartMeet,
   onShareReport,
@@ -4162,28 +4112,6 @@ function StudentPortalView({
           </div>
         </div>
       </div>
-
-      {reminders.length > 0 && (
-        <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 space-y-2.5">
-          <h3 className="text-sm font-extrabold text-stone-900 flex items-center gap-2">
-            <Bell className="w-4 h-4 text-amber-600" />
-            <span>تنبيهات الحصص التلقائية</span>
-          </h3>
-          {reminders.map((rem) => (
-            <div
-              key={rem.id}
-              className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 px-4 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
-            >
-              <span className="font-semibold text-stone-800">
-                {rem.message}
-              </span>
-              <span className="text-[11px] text-stone-400 shrink-0">
-                {formatDateTimeDisplay(rem.createdAt)}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
 
       {targets.length > 0 && (
         <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
