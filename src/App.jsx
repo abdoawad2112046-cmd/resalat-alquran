@@ -1553,40 +1553,11 @@ export default function App() {
 
   const finishLiveSession = () => {
     if (!liveSession) return;
-    const elapsedMins = Math.max(
-      1,
-      Math.round((Date.now() - liveSession.startedAt) / 60000)
-    );
-
-    if (liveSession.actorRole === "teacher" && liveSession.teacherId) {
-      const tch = getTeacherById(liveSession.teacherId);
-      const std = getStudentById(liveSession.studentId);
-      const record = {
-        id: `rec_${Date.now()}`,
-        teacherId: liveSession.teacherId,
-        teacherName: tch?.name || "معلم",
-        studentId: liveSession.studentId || "",
-        studentName: std?.name || "حصة عامة",
-        date: new Date().toISOString(),
-        durationMins: elapsedMins,
-        attendance: "present",
-        topic: `حصة مباشرة عبر ${liveSession.platformName || "زوم"}`,
-        homework: "",
-        notes: `تم إنهاء الحصة المباشرة تلقائياً (${elapsedMins} دقيقة)`,
-        createdAt: new Date().toISOString(),
-      };
-      setState((prev) => ({
-        ...prev,
-        records: [record, ...prev.records],
-      }));
-      showToast(
-        `تم إنهاء الحصة وتسجيل ${elapsedMins} دقيقة في سجل المعلم`,
-        "success"
-      );
-    } else {
-      showToast("تم إنهاء الجلسة", "info");
-    }
     setLiveSession(null);
+    showToast(
+      "تم إنهاء الحصة؛ أرسل التقرير والمدة المطلوبة من نموذج التقرير ليتم احتساب الساعات.",
+      "info"
+    );
   };
 
   const handleScheduleSession = (e, teacherId) => {
