@@ -578,7 +578,7 @@ export default function App() {
   const [sessionAttendance, setSessionAttendance] = useState("present");
   const [sessionNotes, setSessionNotes] = useState("");
 
-  // Active live session tracker
+  // Active live session tracker (no hours calculation)
   const [liveSession, setLiveSession] = useState(null);
   const [nowTick, setNowTick] = useState(Date.now());
   const notifiedKeysRef = useRef(new Set());
@@ -968,6 +968,7 @@ export default function App() {
     return tch?.meetUrl?.trim() || "";
   };
 
+  // حساب الساعات يعتمد حصراً على التقارير المسجلة في state.records (بدون أي حساب لوقت Zoom)
   const getTeacherMinutesForMonth = (
     teacherId,
     monthKey = currentMonthKey
@@ -1498,7 +1499,7 @@ export default function App() {
     showToast("تم حذف الموعد من الجدول", "info");
   };
 
-  // Zoom / Meet session
+  // Zoom / Meet session (فتح فقط بدون أي احتساب للدقائق أو إضافة للسجلات)
   const startMeetingSession = ({
     actorRole,
     teacherId,
@@ -1522,31 +1523,14 @@ export default function App() {
       return;
     }
 
-    const sessionRecord = {
+    setLiveSession({
       id: `live_${Date.now()}`,
       actorRole,
       teacherId: teacherId || "",
       studentId: studentId || "",
       zoomUrl: cleanUrl,
       platformName,
-      startedAt: Date.now(),
-    };
-    setLiveSession(sessionRecord);
-
-    if (actorRole === "teacher" && teacherId) {
-      const newSess = {
-        id: `sess_${Date.now()}`,
-        teacherId,
-        studentId: studentId || "",
-        scheduledAt: new Date().toISOString(),
-        zoomUrl: cleanUrl,
-        status: "active",
-      };
-      setState((prev) => ({
-        ...prev,
-        sessions: [newSess, ...prev.sessions],
-      }));
-    }
+    });
 
     window.open(cleanUrl, "_blank", "noopener,noreferrer");
   };
@@ -1739,10 +1723,6 @@ export default function App() {
     [state.students, loggedInParentStudentId]
   );
 
-  const liveElapsedMinutes = liveSession
-    ? Math.max(0, Math.floor((nowTick - liveSession.startedAt) / 60000))
-    : 0;
-
   if (showIntroGate) {
     return (
       <div
@@ -1912,11 +1892,8 @@ export default function App() {
             <div className="flex items-center gap-3">
               <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-600" />
               <div className="text-sm font-semibold text-amber-950">
-                حصة {liveSession.platformName || "زوم"} جارية الآن • المدة
-                المنقضية:{" "}
-                <span className="font-bold text-emerald-800">
-                  {liveElapsedMinutes} دقيقة
-                </span>
+                حصة {liveSession.platformName || "زوم"} مفتوحة (لا يتم احتساب
+                وقت الزوم؛ المرجع هو التقرير فقط)
               </div>
             </div>
             <div className="flex items-center gap-2">
