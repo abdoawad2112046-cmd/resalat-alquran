@@ -116,6 +116,8 @@ const INITIAL_STATE = {
   monthlyArchives: [],
   monthlyTargets: [],
   deletedTargets: {},
+  deletedTeachers: {},
+  deletedStudents: {},
 };
 
 function generateCode(prefix) {
@@ -160,18 +162,14 @@ function mergeDeletedMaps(localMap = {}, cloudMap = {}) {
   return result;
 }
 
-function mergeTargetsWithTombstones(
-  localTargets = [],
-  cloudTargets = [],
-  deletedMap = {}
-) {
-  const merged = mergeById(localTargets, cloudTargets);
-  return merged.filter((t) => {
-    if (!t || !t.id) return false;
-    const deletedAt = deletedMap?.[t.id];
+function mergeWithTombstones(localArr = [], cloudArr = [], deletedMap = {}) {
+  const merged = mergeById(localArr, cloudArr);
+  return merged.filter((item) => {
+    if (!item || !item.id) return false;
+    const deletedAt = deletedMap?.[item.id];
     if (!deletedAt) return true;
     const delTime = new Date(deletedAt).getTime();
-    const updTime = new Date(t.updatedAt || t.createdAt || 0).getTime();
+    const updTime = new Date(item.updatedAt || item.createdAt || 0).getTime();
     return updTime > delTime;
   });
 }
@@ -195,6 +193,14 @@ function normalizeState(raw) {
     deletedTargets:
       raw.deletedTargets && typeof raw.deletedTargets === "object"
         ? raw.deletedTargets
+        : {},
+    deletedTeachers:
+      raw.deletedTeachers && typeof raw.deletedTeachers === "object"
+        ? raw.deletedTeachers
+        : {},
+    deletedStudents:
+      raw.deletedStudents && typeof raw.deletedStudents === "object"
+        ? raw.deletedStudents
         : {},
   };
 }
@@ -599,6 +605,14 @@ export default function App() {
             prev.deletedTargets,
             cloudData.deletedTargets
           );
+          const mergedDeletedTeachers = mergeDeletedMaps(
+            prev.deletedTeachers,
+            cloudData.deletedTeachers
+          );
+          const mergedDeletedStudents = mergeDeletedMaps(
+            prev.deletedStudents,
+            cloudData.deletedStudents
+          );
 
           const mergedMessages = mergeById(
             prev.messages,
@@ -609,10 +623,22 @@ export default function App() {
               new Date(b.createdAt || 0).getTime()
           );
 
-          const mergedTargets = mergeTargetsWithTombstones(
+          const mergedTargets = mergeWithTombstones(
             prev.monthlyTargets,
             cloudData.monthlyTargets,
             mergedDeletedTargets
+          );
+
+          const mergedTeachers = mergeWithTombstones(
+            prev.teachers,
+            cloudData.teachers,
+            mergedDeletedTeachers
+          );
+
+          const mergedStudents = mergeWithTombstones(
+            prev.students,
+            cloudData.students,
+            mergedDeletedStudents
           );
 
           const hasNewMsg = mergedMessages.some((m) => !prevMsgIds.has(m.id));
@@ -621,8 +647,8 @@ export default function App() {
           }
 
           return {
-            teachers: mergeById(prev.teachers, cloudData.teachers),
-            students: mergeById(prev.students, cloudData.students),
+            teachers: mergedTeachers,
+            students: mergedStudents,
             sessions: mergeById(prev.sessions, cloudData.sessions),
             records: mergeById(prev.records, cloudData.records),
             notifications: mergeById(prev.notifications, cloudData.notifications),
@@ -634,6 +660,8 @@ export default function App() {
             ),
             monthlyTargets: mergedTargets,
             deletedTargets: mergedDeletedTargets,
+            deletedTeachers: mergedDeletedTeachers,
+            deletedStudents: mergedDeletedStudents,
           };
         });
       }
@@ -704,7 +732,7 @@ export default function App() {
     setStudentZoom(selectedTeacher?.zoomUrl || "");
   }, [studentTeacherId, state.teachers, studentZoomCustom]);
 
-  // تنبيه تلقائي في الخلفية من المنصة قبل 10 دقائق لأي حصة (بدون أي واجهة أو جدول للمعلم)
+  // تنبيه تلقائي في الخلفية من المنصة قبل 10 دقائق لأي حصة
   useEffect(() => {
     const tenMinsMs = 10 * 60 * 1000;
     const existingKeys = new Set(
@@ -964,6 +992,7 @@ export default function App() {
     }
     const cleanZoom = teacherZoom.trim();
     const cleanMeet = teacherMeet.trim();
+    const nowIso = new Date().toISOString();
 
     if (editingTeacherId) {
       setState((prev) => {
@@ -976,12 +1005,13 @@ export default function App() {
                 specialty: teacherSpecialty.trim() || "تحفيظ وتجويد",
                 zoomUrl: cleanZoom,
                 meetUrl: cleanMeet,
+                updatedAt: nowIso,
               }
             : t
         );
         const updatedStudents = prev.students.map((s) => {
           if (s.teacherId === editingTeacherId && !s.hasCustomZoom) {
-            return { ...s, zoomUrl: cleanZoom };
+            return { ...s, zoomUrl: cleanZoom, updatedAt: nowIso };
           }
           return s;
         });
@@ -1004,13 +1034,21 @@ export default function App() {
       specialty: teacherSpecialty.trim() || "تحفيظ وتجويد",
       zoomUrl: cleanZoom,
       meetUrl: cleanMeet,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
-    setState((prev) => ({
-      ...prev,
-      teachers: [...prev.teachers, newTeacher],
-    }));
+    setState((prev) => {
+      const nextDeleted = { ...(prev.deletedTeachers || {}) };
+      delete nextDeleted[newTeacher.id];
+      const next = {
+        ...prev,
+        teachers: [...prev.teachers, newTeacher],
+        deletedTeachers: nextDeleted,
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
     showToast(
       `تم إضافة المعلم (${newTeacher.name}) بكود: ${newTeacher.code}`,
       "success"
@@ -1029,17 +1067,27 @@ export default function App() {
   };
 
   const handleDeleteTeacher = (id) => {
-    setState((prev) => ({
-      ...prev,
-      teachers: prev.teachers.filter((t) => t.id !== id),
-      students: prev.students.map((s) =>
-        s.teacherId === id ? { ...s, teacherId: "" } : s
-      ),
-      schedules: prev.schedules.filter((item) => item.teacherId !== id),
-    }));
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const next = {
+        ...prev,
+        teachers: prev.teachers.filter((t) => t.id !== id),
+        students: prev.students.map((s) =>
+          s.teacherId === id ? { ...s, teacherId: "", updatedAt: nowIso } : s
+        ),
+        schedules: prev.schedules.filter((item) => item.teacherId !== id),
+        deletedTeachers: {
+          ...(prev.deletedTeachers || {}),
+          [id]: nowIso,
+        },
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
     if (expandedTeacherId === id) setExpandedTeacherId(null);
     if (editingTeacherId === id) resetTeacherForm();
-    showToast("تم حذف المعلم", "info");
+    if (loggedInTeacherId === id) setLoggedInTeacherId(null);
+    showToast("تم حذف المعلم نهائياً", "info");
   };
 
   // Student CRUD
@@ -1064,6 +1112,7 @@ export default function App() {
     const assignedTeacher = getTeacherById(studentTeacherId);
     const resolvedZoom =
       studentZoom.trim() || assignedTeacher?.zoomUrl?.trim() || "";
+    const nowIso = new Date().toISOString();
 
     if (editingStudentId) {
       setState((prev) => ({
@@ -1082,6 +1131,7 @@ export default function App() {
                 hasCustomZoom:
                   Boolean(studentZoom.trim()) &&
                   studentZoom.trim() !== (assignedTeacher?.zoomUrl?.trim() || ""),
+                updatedAt: nowIso,
               }
             : s
         ),
@@ -1107,13 +1157,21 @@ export default function App() {
       hasCustomZoom:
         Boolean(studentZoom.trim()) &&
         studentZoom.trim() !== (assignedTeacher?.zoomUrl?.trim() || ""),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
-    setState((prev) => ({
-      ...prev,
-      students: [...prev.students, newStudent],
-    }));
+    setState((prev) => {
+      const nextDeleted = { ...(prev.deletedStudents || {}) };
+      delete nextDeleted[newStudent.id];
+      const next = {
+        ...prev,
+        students: [...prev.students, newStudent],
+        deletedStudents: nextDeleted,
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
     setLastCreatedStudent({
       name: newStudent.name,
       code: newStudent.code,
@@ -1138,17 +1196,28 @@ export default function App() {
   };
 
   const handleDeleteStudent = (id) => {
-    setState((prev) => ({
-      ...prev,
-      students: prev.students.filter((s) => s.id !== id),
-      sessions: prev.sessions.filter((sess) => sess.studentId !== id),
-      records: prev.records.filter((r) => r.studentId !== id),
-      schedules: prev.schedules.filter((item) => item.studentId !== id),
-      messages: prev.messages.filter((m) => m.studentId !== id),
-      monthlyTargets: prev.monthlyTargets.filter((t) => t.studentId !== id),
-    }));
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const next = {
+        ...prev,
+        students: prev.students.filter((s) => s.id !== id),
+        sessions: prev.sessions.filter((sess) => sess.studentId !== id),
+        records: prev.records.filter((r) => r.studentId !== id),
+        schedules: prev.schedules.filter((item) => item.studentId !== id),
+        messages: prev.messages.filter((m) => m.studentId !== id),
+        monthlyTargets: prev.monthlyTargets.filter((t) => t.studentId !== id),
+        deletedStudents: {
+          ...(prev.deletedStudents || {}),
+          [id]: nowIso,
+        },
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
     if (editingStudentId === id) resetStudentForm();
-    showToast("تم حذف الطالب وسجلاته", "info");
+    if (loggedInStudentId === id) setLoggedInStudentId(null);
+    if (loggedInParentStudentId === id) setLoggedInParentStudentId(null);
+    showToast("تم حذف الطالب وسجلاته نهائياً", "info");
   };
 
   // Record editing & deletion
@@ -2156,6 +2225,26 @@ export default function App() {
                       <Calendar className="w-4 h-4" />
                       <span>الجدول</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setTeacherTab("alerts")}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                        teacherTab === "alerts"
+                          ? "bg-[#12463a] text-white shadow-sm"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
+                      }`}
+                    >
+                      <Bell className="w-4 h-4" />
+                      <span>
+                        جدول التنبيهات (
+                        {
+                          state.notifications.filter(
+                            (n) => n.teacherId === loggedInTeacher.id
+                          ).length
+                        }
+                        )
+                      </span>
+                    </button>
                   </div>
 
                   {/* Teacher Stats (Current Month) */}
@@ -2186,7 +2275,47 @@ export default function App() {
                   </div>
                 </div>
 
-                {teacherTab === "schedule" ? (
+                {teacherTab === "alerts" ? (
+                  <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
+                          <Bell className="w-5 h-5 text-amber-600" />
+                          <span>جدول التنبيهات التلقائية (قبل 10 دقائق)</span>
+                        </h3>
+                        <p className="text-xs text-stone-500 mt-0.5">
+                          تُرسل المنصة التنبيهات تلقائياً في الخلفية قبل موعد الحصة بـ 10 دقائق.
+                        </p>
+                      </div>
+                    </div>
+
+                    {state.notifications.filter(
+                      (n) => n.teacherId === loggedInTeacher.id
+                    ).length === 0 ? (
+                      <p className="text-sm text-stone-500 bg-[#fbf9f5] rounded-2xl p-4">
+                        لا توجد تنبيهات تلقائية مسجلة حتى الآن.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {state.notifications
+                          .filter((n) => n.teacherId === loggedInTeacher.id)
+                          .map((n) => (
+                            <div
+                              key={n.id}
+                              className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                            >
+                              <div className="text-xs font-bold text-stone-900">
+                                {n.message}
+                              </div>
+                              <div className="text-[11px] text-stone-500 shrink-0">
+                                {formatDateTimeDisplay(n.createdAt)}
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                ) : teacherTab === "schedule" ? (
                   <div className="space-y-4">
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <div>
