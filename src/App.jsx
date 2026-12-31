@@ -205,6 +205,14 @@ function getMonthKeyFromDate(dateInput) {
   return `${y}-${m}`;
 }
 
+function getDateKeyFromMs(ms) {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 function formatMonthKeyArabic(monthKey) {
   if (!monthKey || !monthKey.includes("-")) return monthKey || "";
   const [y, m] = monthKey.split("-");
@@ -265,6 +273,36 @@ function format12hRange(item) {
     return `من ${fromPart} إلى ${toPart}`;
   }
   return item?.time || "";
+}
+
+function getTodayScheduleOccurrenceMs(item, referenceMs) {
+  if (!item?.fromHour) return null;
+  const d = new Date(referenceMs);
+  const jsDay = d.getDay();
+  const map = {
+    6: "السبت",
+    0: "الأحد",
+    1: "الإثنين",
+    2: "الثلاثاء",
+    3: "الأربعاء",
+    4: "الخميس",
+    5: "الجمعة",
+  };
+  if (item.day !== map[jsDay]) return null;
+
+  let h = Number(item.fromHour) % 12;
+  if (item.fromPeriod === "م") h += 12;
+  const min = Number(item.fromMinute || "0");
+  const target = new Date(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate(),
+    h,
+    min,
+    0,
+    0
+  );
+  return target.getTime();
 }
 
 function isValidUrl(url) {
@@ -355,6 +393,7 @@ export default function App() {
   const [adminTab, setAdminTab] = useState("dashboard");
   const [adminRecordsOpen, setAdminRecordsOpen] = useState(false);
   const [adminArchiveOpen, setAdminArchiveOpen] = useState(false);
+  const [adminSchedulesOpen, setAdminSchedulesOpen] = useState(false);
 
   const [authError, setAuthError] = useState("");
 
@@ -630,28 +669,106 @@ export default function App() {
     setStudentZoom(selectedTeacher?.zoomUrl || "");
   }, [studentTeacherId, state.teachers, studentZoomCustom]);
 
+  // إرسال تلقائي للتنبيهات قبل 10 دقائق للمعلم والطالب (من الحصص المجدولة والجدول الأسبوعي)
   useEffect(() => {
     const tenMinsMs = 10 * 60 * 1000;
+    const existingKeys = new Set(
+      (state.notifications || [])
+        .map((n) => n.autoReminderKey)
+        .filter(Boolean)
+    );
+    const newNotifications = [];
+    const toastMessages = [];
+
+    const queueReminder = ({
+      key,
+      teacherId,
+      studentId,
+      title,
+      message,
+      scheduledAt,
+    }) => {
+      if (notifiedSessionIdsRef.current.has(key) || existingKeys.has(key)) {
+        return;
+      }
+      notifiedSessionIdsRef.current.add(key);
+      existingKeys.add(key);
+      const nowIso = new Date().toISOString();
+      newNotifications.push({
+        id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        autoReminderKey: key,
+        type: "auto_10m_reminder",
+        teacherId: teacherId || "",
+        studentId: studentId || "",
+        title,
+        message,
+        scheduledAt,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      toastMessages.push(message);
+    };
+
     state.sessions.forEach((sess) => {
       if (!sess.scheduledAt || sess.status === "completed") return;
       const targetTime = new Date(sess.scheduledAt).getTime();
       if (Number.isNaN(targetTime)) return;
       const diff = targetTime - nowTick;
-      if (
-        diff > 0 &&
-        diff <= tenMinsMs &&
-        !notifiedSessionIdsRef.current.has(sess.id)
-      ) {
-        notifiedSessionIdsRef.current.add(sess.id);
+      if (diff > 0 && diff <= tenMinsMs) {
         const st = state.students.find((s) => s.id === sess.studentId);
         const tch = state.teachers.find((t) => t.id === sess.teacherId);
-        showToast(
-          `تنبيه: يتبقى 10 دقائق على حصة الطالب (${st?.name || "طالب"}) مع المعلم (${tch?.name || "معلم"})`,
-          "info"
-        );
+        const minsLeft = Math.max(1, Math.ceil(diff / 60000));
+        queueReminder({
+          key: `sess_${sess.id}`,
+          teacherId: sess.teacherId,
+          studentId: sess.studentId,
+          title: "تنبيه تلقائي قبل 10 دقائق",
+          message: `تنبيه تلقائي: يتبقى ${minsLeft} دقائق على حصة الطالب (${
+            st?.name || "حلقة عامة"
+          }) مع المعلم (${tch?.name || "معلم"}).`,
+          scheduledAt: sess.scheduledAt,
+        });
       }
     });
-  }, [nowTick, state.sessions, state.students, state.teachers]);
+
+    const dateKey = getDateKeyFromMs(nowTick);
+    state.schedules.forEach((item) => {
+      const targetTime = getTodayScheduleOccurrenceMs(item, nowTick);
+      if (!targetTime) return;
+      const diff = targetTime - nowTick;
+      if (diff > 0 && diff <= tenMinsMs) {
+        const tch = state.teachers.find((t) => t.id === item.teacherId);
+        const minsLeft = Math.max(1, Math.ceil(diff / 60000));
+        queueReminder({
+          key: `sch_${item.id}_${dateKey}`,
+          teacherId: item.teacherId,
+          studentId: item.studentId || "",
+          title: "تنبيه تلقائي قبل 10 دقائق",
+          message: `تنبيه تلقائي: يتبقى ${minsLeft} دقائق على حصة (${
+            item.studentName || "حلقة عامة"
+          }) مع المعلم (${tch?.name || item.teacherName || "معلم"}) — ${format12hRange(
+            item
+          )}.`,
+          scheduledAt: new Date(targetTime).toISOString(),
+        });
+      }
+    });
+
+    if (newNotifications.length > 0) {
+      setState((prev) => ({
+        ...prev,
+        notifications: [...newNotifications, ...(prev.notifications || [])],
+      }));
+      showToast(toastMessages[0], "info");
+    }
+  }, [
+    nowTick,
+    state.sessions,
+    state.schedules,
+    state.students,
+    state.teachers,
+    state.notifications,
+  ]);
 
   const getTeacherById = (id) => state.teachers.find((t) => t.id === id) || null;
   const getStudentById = (id) => state.students.find((s) => s.id === id) || null;
@@ -1274,7 +1391,10 @@ export default function App() {
       sessions: [newSession, ...prev.sessions],
     }));
     setSessionDateTime("");
-    showToast("تم جدولة الحصة وتفعيل تنبيه ما قبل الموعد بـ 10 دقائق", "success");
+    showToast(
+      "تم جدولة الحصة؛ سترسل المنصة تنبيهاً تلقائياً قبل 10 دقائق",
+      "success"
+    );
   };
 
   const handleAddRecord = (e, teacherId) => {
@@ -1424,6 +1544,20 @@ export default function App() {
     () => state.students.find((s) => s.id === loggedInParentStudentId) || null,
     [state.students, loggedInParentStudentId]
   );
+
+  const teacherReminders = useMemo(() => {
+    if (!loggedInTeacherId) return [];
+    return (state.notifications || [])
+      .filter((n) => n.teacherId === loggedInTeacherId)
+      .slice(0, 6);
+  }, [state.notifications, loggedInTeacherId]);
+
+  const studentReminders = useMemo(() => {
+    if (!loggedInStudentId) return [];
+    return (state.notifications || [])
+      .filter((n) => n.studentId === loggedInStudentId)
+      .slice(0, 6);
+  }, [state.notifications, loggedInStudentId]);
 
   const liveElapsedMinutes = liveSession
     ? Math.max(0, Math.floor((nowTick - liveSession.startedAt) / 60000))
@@ -1674,6 +1808,7 @@ export default function App() {
                 targets={state.monthlyTargets.filter(
                   (t) => t.studentId === loggedInStudent.id
                 )}
+                reminders={studentReminders}
                 onStartZoom={() =>
                   startMeetingSession({
                     actorRole: "student",
@@ -1967,7 +2102,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Teacher Sub-tabs (بدون التقرير الشهري) */}
+                  {/* Teacher Sub-tabs */}
                   <div className="mt-5 pt-4 border-t border-stone-100 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -2021,6 +2156,40 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+                </div>
+
+                {/* صندوق التنبيهات التلقائية قبل 10 دقائق */}
+                <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-stone-900 flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-amber-600" />
+                      <span>تنبيهات الحصص التلقائية (قبل 10 دقائق)</span>
+                    </h3>
+                    <span className="rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold">
+                      إرسال تلقائي من المنصة
+                    </span>
+                  </div>
+                  {teacherReminders.length === 0 ? (
+                    <p className="text-xs text-stone-500 bg-[#fbf9f5] rounded-2xl p-3">
+                      تُرسل المنصة التنبيه تلقائياً للمعلم والطالب قبل موعد الحصة بـ 10 دقائق بدون أي تدخل يدوي.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {teacherReminders.map((rem) => (
+                        <div
+                          key={rem.id}
+                          className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 px-4 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
+                        >
+                          <span className="font-semibold text-stone-800">
+                            {rem.message}
+                          </span>
+                          <span className="text-[11px] text-stone-400 shrink-0">
+                            {formatDateTimeDisplay(rem.createdAt)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {teacherTab === "schedule" ? (
@@ -2254,7 +2423,7 @@ export default function App() {
                       >
                         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
                           <Bell className="w-5 h-5 text-amber-600" />
-                          <span>جدولة حصة وتنبيه قبل 10 دقائق</span>
+                          <span>جدولة حصة (تنبيه تلقائي قبل 10 دقائق)</span>
                         </h3>
 
                         <div>
@@ -2872,7 +3041,7 @@ export default function App() {
                             {copiedCode === lastCreatedStudent.parentCode ? (
                               <Check className="w-3.5 h-3.5 text-emerald-600" />
                             ) : (
-                              <Copy className="w-3.5 h-3.5 text-stone-500" />
+                              <Copy className="w-3.5 h-3.5 text-amber-700" />
                             )}
                             <span>ولي أمر: {lastCreatedStudent.parentCode}</span>
                           </button>
@@ -3190,65 +3359,93 @@ export default function App() {
                         </button>
                       </form>
 
+                      {/* Collapsible Added Schedules by Arrow */}
                       <div className="pt-4 border-t border-stone-100 space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                          <span className="text-xs font-extrabold text-stone-800">
-                            المواعيد المضافة ({adminFilteredSchedules.length})
-                          </span>
-                          <select
-                            value={adminScheduleFilterTeacherId}
-                            onChange={(e) =>
-                              setAdminScheduleFilterTeacherId(e.target.value)
-                            }
-                            className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-1.5 text-xs font-bold"
-                          >
-                            <option value="">كل المعلمين</option>
-                            {state.teachers.map((t) => (
-                              <option key={t.id} value={t.id}>
-                                {t.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAdminSchedulesOpen((prev) => !prev)}
+                          className="w-full flex items-center justify-between gap-3 text-right rounded-2xl bg-[#fbf9f5] hover:bg-[#f2ede2] border border-amber-900/15 px-4 py-3 transition"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-extrabold text-stone-900">
+                              المواعيد المضافة
+                            </span>
+                            <span className="rounded-full bg-white border border-stone-200 px-2.5 py-0.5 text-xs font-bold text-[#12463a]">
+                              {adminFilteredSchedules.length}
+                            </span>
+                          </div>
+                          {adminSchedulesOpen ? (
+                            <ChevronUp className="w-5 h-5 text-stone-600 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-5 h-5 text-stone-600 shrink-0" />
+                          )}
+                        </button>
 
-                        {adminFilteredSchedules.map((item) => {
-                          const tch = getTeacherById(item.teacherId);
-                          return (
-                            <div
-                              key={item.id}
-                              className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                            >
-                              <div className="space-y-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="rounded-lg bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-xs font-bold">
-                                    {item.day}
-                                  </span>
-                                  <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-amber-950">
-                                    <Clock className="w-3 h-3 text-amber-600" />
-                                    {format12hRange(item)}
-                                  </span>
-                                  <span className="text-xs font-bold text-stone-900">
-                                    المعلم: {tch?.name || item.teacherName}
-                                  </span>
-                                </div>
-                                <div className="text-xs text-stone-600">
-                                  الطالب: {item.studentName || "حلقة عامة"} •
-                                  الدرس: {item.lesson}
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleAdminDeleteScheduleLesson(item.id)
+                        {adminSchedulesOpen && (
+                          <div className="space-y-3 pt-1">
+                            <div className="flex justify-end">
+                              <select
+                                value={adminScheduleFilterTeacherId}
+                                onChange={(e) =>
+                                  setAdminScheduleFilterTeacherId(e.target.value)
                                 }
-                                className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
+                                className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-1.5 text-xs font-bold"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>حذف</span>
-                              </button>
+                                <option value="">كل المعلمين</option>
+                                {state.teachers.map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.name}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
-                          );
-                        })}
+
+                            {adminFilteredSchedules.length === 0 ? (
+                              <p className="text-xs text-stone-400 text-center py-4 bg-[#fbf9f5] rounded-2xl">
+                                لا توجد مواعيد مضافة.
+                              </p>
+                            ) : (
+                              adminFilteredSchedules.map((item) => {
+                                const tch = getTeacherById(item.teacherId);
+                                return (
+                                  <div
+                                    key={item.id}
+                                    className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                                  >
+                                    <div className="space-y-1">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="rounded-lg bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-xs font-bold">
+                                          {item.day}
+                                        </span>
+                                        <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-amber-950">
+                                          <Clock className="w-3 h-3 text-amber-600" />
+                                          {format12hRange(item)}
+                                        </span>
+                                        <span className="text-xs font-bold text-stone-900">
+                                          المعلم: {tch?.name || item.teacherName}
+                                        </span>
+                                      </div>
+                                      <div className="text-xs text-stone-600">
+                                        الطالب: {item.studentName || "حلقة عامة"}{" "}
+                                        • الدرس: {item.lesson}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleAdminDeleteScheduleLesson(item.id)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>حذف</span>
+                                    </button>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -3869,6 +4066,7 @@ function StudentPortalView({
   records,
   sessions,
   targets,
+  reminders = [],
   onStartZoom,
   onStartMeet,
   onShareReport,
@@ -3964,6 +4162,28 @@ function StudentPortalView({
           </div>
         </div>
       </div>
+
+      {reminders.length > 0 && (
+        <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 space-y-2.5">
+          <h3 className="text-sm font-extrabold text-stone-900 flex items-center gap-2">
+            <Bell className="w-4 h-4 text-amber-600" />
+            <span>تنبيهات الحصص التلقائية</span>
+          </h3>
+          {reminders.map((rem) => (
+            <div
+              key={rem.id}
+              className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 px-4 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
+            >
+              <span className="font-semibold text-stone-800">
+                {rem.message}
+              </span>
+              <span className="text-[11px] text-stone-400 shrink-0">
+                {formatDateTimeDisplay(rem.createdAt)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {targets.length > 0 && (
         <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-3">
