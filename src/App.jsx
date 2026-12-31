@@ -319,6 +319,62 @@ function isValidUrl(url) {
   return trimmed.startsWith("https://") || trimmed.startsWith("http://");
 }
 
+function triggerDevicePushNotification(title, body, tag) {
+  try {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      return false;
+    }
+    if (Notification.permission !== "granted") {
+      return false;
+    }
+    if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready
+        .then((reg) => {
+          if (reg && typeof reg.showNotification === "function") {
+            reg.showNotification(title, {
+              body,
+              icon: CENTER_LOGO_URL,
+              badge: CENTER_LOGO_URL,
+              tag,
+              renotify: true,
+              dir: "rtl",
+              lang: "ar",
+              vibrate: [200, 100, 200],
+            });
+          } else {
+            new Notification(title, {
+              body,
+              icon: CENTER_LOGO_URL,
+              tag,
+              dir: "rtl",
+              lang: "ar",
+            });
+          }
+        })
+        .catch(() => {
+          new Notification(title, {
+            body,
+            icon: CENTER_LOGO_URL,
+            tag,
+            dir: "rtl",
+            lang: "ar",
+          });
+        });
+      return true;
+    }
+    new Notification(title, {
+      body,
+      icon: CENTER_LOGO_URL,
+      tag,
+      dir: "rtl",
+      lang: "ar",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getSupabaseHeaders(extra = {}) {
   return {
     apikey: SUPABASE_ANON_KEY,
@@ -413,6 +469,12 @@ export default function App() {
 
   const [cloudStatus, setCloudStatus] = useState("online");
   const [toast, setToast] = useState(null);
+  const [pushPermission, setPushPermission] = useState(() => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      return "unsupported";
+    }
+    return Notification.permission;
+  });
 
   // Role & Auth states
   const [activeRole, setActiveRole] = useState("student");
@@ -519,7 +581,7 @@ export default function App() {
   // Active live session tracker
   const [liveSession, setLiveSession] = useState(null);
   const [nowTick, setNowTick] = useState(Date.now());
-  const notifiedSessionIdsRef = useRef(new Set());
+  const notifiedKeysRef = useRef(new Set());
   const isFirstLoadRef = useRef(true);
   const archiveCleanupDoneRef = useRef(false);
   const savingLockRef = useRef(false);
@@ -548,6 +610,37 @@ export default function App() {
   const showToast = (message, type = "success") => {
     setToast({ id: Date.now(), message, type });
   };
+
+  const requestPushPermission = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      showToast("هذا المتصفح لا يدعم إشعارات الهاتف", "warning");
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      setPushPermission(perm);
+      if (perm === "granted") {
+        showToast("تم تفعيل إشعارات الهاتف قبل الحصة بـ 10 دقائق", "success");
+      } else {
+        showToast("لم يتم السماح بإشعارات الهاتف", "warning");
+      }
+    } catch {
+      showToast("تعذر طلب إذن الإشعارات", "warning");
+    }
+  };
+
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      "Notification" in window &&
+      Notification.permission === "default" &&
+      (loggedInStudentId || loggedInTeacherId)
+    ) {
+      Notification.requestPermission()
+        .then((perm) => setPushPermission(perm))
+        .catch(() => {});
+    }
+  }, [loggedInStudentId, loggedInTeacherId]);
 
   useEffect(() => {
     if (!toast) return;
@@ -732,44 +825,79 @@ export default function App() {
     setStudentZoom(selectedTeacher?.zoomUrl || "");
   }, [studentTeacherId, state.teachers, studentZoomCustom]);
 
-  // تنبيه تلقائي في الخلفية من المنصة قبل 10 دقائق لأي حصة
+  // إشعار تلقائي في الخلفية قبل 10 دقائق للطالب والمعلم
   useEffect(() => {
     const tenMinsMs = 10 * 60 * 1000;
-    const existingKeys = new Set(
-      (state.notifications || [])
-        .map((n) => n.autoReminderKey)
-        .filter(Boolean)
-    );
     const newNotifications = [];
     const toastMessages = [];
 
-    const queueReminder = ({
-      key,
+    const dispatchReminder = ({
+      baseKey,
       teacherId,
       studentId,
-      title,
-      message,
+      studentName,
       scheduledAt,
     }) => {
-      if (notifiedSessionIdsRef.current.has(key) || existingKeys.has(key)) {
-        return;
+      const studentBody = "ستبدأ الحصة بعد 10 دقائق";
+      const teacherBody = `ستبدأ الحصة الخاصة بالطالب ${
+        studentName || "حلقة عامة"
+      } بعد 10 دقائق`;
+
+      if (studentId) {
+        const sKey = `${baseKey}_student_${studentId}`;
+        if (!notifiedKeysRef.current.has(sKey)) {
+          notifiedKeysRef.current.add(sKey);
+          const nowIso = new Date().toISOString();
+          newNotifications.push({
+            id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            autoReminderKey: sKey,
+            type: "auto_10m_student",
+            teacherId: teacherId || "",
+            studentId,
+            title: "تنبيه الحصة",
+            message: studentBody,
+            scheduledAt,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          if (loggedInStudentId === studentId) {
+            triggerDevicePushNotification(
+              "منصة مركز رسالة القرآن",
+              studentBody,
+              sKey
+            );
+            toastMessages.push(studentBody);
+          }
+        }
       }
-      notifiedSessionIdsRef.current.add(key);
-      existingKeys.add(key);
-      const nowIso = new Date().toISOString();
-      newNotifications.push({
-        id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        autoReminderKey: key,
-        type: "auto_10m_reminder",
-        teacherId: teacherId || "",
-        studentId: studentId || "",
-        title,
-        message,
-        scheduledAt,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      });
-      toastMessages.push(message);
+
+      if (teacherId) {
+        const tKey = `${baseKey}_teacher_${teacherId}`;
+        if (!notifiedKeysRef.current.has(tKey)) {
+          notifiedKeysRef.current.add(tKey);
+          const nowIso = new Date().toISOString();
+          newNotifications.push({
+            id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            autoReminderKey: tKey,
+            type: "auto_10m_teacher",
+            teacherId,
+            studentId: studentId || "",
+            title: "تنبيه الحصة",
+            message: teacherBody,
+            scheduledAt,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          if (loggedInTeacherId === teacherId) {
+            triggerDevicePushNotification(
+              "منصة مركز رسالة القرآن",
+              teacherBody,
+              tKey
+            );
+            toastMessages.push(teacherBody);
+          }
+        }
+      }
     };
 
     state.sessions.forEach((sess) => {
@@ -779,16 +907,11 @@ export default function App() {
       const diff = targetTime - nowTick;
       if (diff > 0 && diff <= tenMinsMs) {
         const st = state.students.find((s) => s.id === sess.studentId);
-        const tch = state.teachers.find((t) => t.id === sess.teacherId);
-        const minsLeft = Math.max(1, Math.ceil(diff / 60000));
-        queueReminder({
-          key: `sess_${sess.id}`,
+        dispatchReminder({
+          baseKey: `sess_${sess.id}`,
           teacherId: sess.teacherId,
           studentId: sess.studentId,
-          title: "تنبيه تلقائي قبل 10 دقائق",
-          message: `تنبيه تلقائي: يتبقى ${minsLeft} دقائق على حصة الطالب (${
-            st?.name || "حلقة عامة"
-          }) مع المعلم (${tch?.name || "معلم"}).`,
+          studentName: st?.name || "حلقة عامة",
           scheduledAt: sess.scheduledAt,
         });
       }
@@ -800,18 +923,12 @@ export default function App() {
       if (!targetTime) return;
       const diff = targetTime - nowTick;
       if (diff > 0 && diff <= tenMinsMs) {
-        const tch = state.teachers.find((t) => t.id === item.teacherId);
-        const minsLeft = Math.max(1, Math.ceil(diff / 60000));
-        queueReminder({
-          key: `sch_${item.id}_${dateKey}`,
+        const st = state.students.find((s) => s.id === item.studentId);
+        dispatchReminder({
+          baseKey: `sch_${item.id}_${dateKey}`,
           teacherId: item.teacherId,
           studentId: item.studentId || "",
-          title: "تنبيه تلقائي قبل 10 دقائق",
-          message: `تنبيه تلقائي: يتبقى ${minsLeft} دقائق على حصة (${
-            item.studentName || "حلقة عامة"
-          }) مع المعلم (${tch?.name || item.teacherName || "معلم"}) — ${format12hRange(
-            item
-          )}.`,
+          studentName: st?.name || item.studentName || "حلقة عامة",
           scheduledAt: new Date(targetTime).toISOString(),
         });
       }
@@ -822,15 +939,17 @@ export default function App() {
         ...prev,
         notifications: [...newNotifications, ...(prev.notifications || [])],
       }));
-      showToast(toastMessages[0], "info");
+      if (toastMessages.length > 0) {
+        showToast(toastMessages[0], "info");
+      }
     }
   }, [
     nowTick,
     state.sessions,
     state.schedules,
     state.students,
-    state.teachers,
-    state.notifications,
+    loggedInStudentId,
+    loggedInTeacherId,
   ]);
 
   const getTeacherById = (id) => state.teachers.find((t) => t.id === id) || null;
@@ -1496,7 +1615,7 @@ export default function App() {
     }));
     setSessionDateTime("");
     showToast(
-      "تم جدولة الحصة؛ سترسل المنصة تنبيهاً تلقائياً قبل 10 دقائق",
+      "تم جدولة الحصة؛ سيُرسل إشعار تلقائي قبل 10 دقائق",
       "success"
     );
   };
@@ -1757,6 +1876,16 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {pushPermission !== "unsupported" && pushPermission !== "granted" && (
+                <button
+                  type="button"
+                  onClick={requestPushPermission}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 px-3 py-1.5 text-xs font-bold text-amber-200 border border-amber-300/35 transition"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>تفعيل إشعارات الهاتف</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => syncFromCloud(false)}
@@ -2225,26 +2354,6 @@ export default function App() {
                       <Calendar className="w-4 h-4" />
                       <span>الجدول</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setTeacherTab("alerts")}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
-                        teacherTab === "alerts"
-                          ? "bg-[#12463a] text-white shadow-sm"
-                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
-                      }`}
-                    >
-                      <Bell className="w-4 h-4" />
-                      <span>
-                        جدول التنبيهات (
-                        {
-                          state.notifications.filter(
-                            (n) => n.teacherId === loggedInTeacher.id
-                          ).length
-                        }
-                        )
-                      </span>
-                    </button>
                   </div>
 
                   {/* Teacher Stats (Current Month) */}
@@ -2275,47 +2384,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {teacherTab === "alerts" ? (
-                  <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
-                          <Bell className="w-5 h-5 text-amber-600" />
-                          <span>جدول التنبيهات التلقائية (قبل 10 دقائق)</span>
-                        </h3>
-                        <p className="text-xs text-stone-500 mt-0.5">
-                          تُرسل المنصة التنبيهات تلقائياً في الخلفية قبل موعد الحصة بـ 10 دقائق.
-                        </p>
-                      </div>
-                    </div>
-
-                    {state.notifications.filter(
-                      (n) => n.teacherId === loggedInTeacher.id
-                    ).length === 0 ? (
-                      <p className="text-sm text-stone-500 bg-[#fbf9f5] rounded-2xl p-4">
-                        لا توجد تنبيهات تلقائية مسجلة حتى الآن.
-                      </p>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {state.notifications
-                          .filter((n) => n.teacherId === loggedInTeacher.id)
-                          .map((n) => (
-                            <div
-                              key={n.id}
-                              className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
-                            >
-                              <div className="text-xs font-bold text-stone-900">
-                                {n.message}
-                              </div>
-                              <div className="text-[11px] text-stone-500 shrink-0">
-                                {formatDateTimeDisplay(n.createdAt)}
-                              </div>
-                            </div>
-                          ))}
-                      </div>
-                    )}
-                  </div>
-                ) : teacherTab === "schedule" ? (
+                {teacherTab === "schedule" ? (
                   <div className="space-y-4">
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <div>
