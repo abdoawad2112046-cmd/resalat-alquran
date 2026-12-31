@@ -105,6 +105,17 @@ function countsTowardsHours(attendance) {
   return attendance === "present" || attendance === "absent";
 }
 
+function isLiveMeetingRecord(record) {
+  if (!record || typeof record !== "object") return false;
+  if (record.source === "live_session" || record.isLiveSession) return true;
+  const topic = String(record.topic || "").toLowerCase();
+  return (
+    topic.includes("حصة مباشرة عبر zoom") ||
+    topic.includes("حصة مباشرة عبر meet") ||
+    topic.includes("live_session")
+  );
+}
+
 const INITIAL_STATE = {
   teachers: [],
   students: [],
@@ -578,7 +589,7 @@ export default function App() {
   const [sessionAttendance, setSessionAttendance] = useState("present");
   const [sessionNotes, setSessionNotes] = useState("");
 
-  // Active live session tracker (no hours calculation)
+  // Active live session tracker (opening link only, no hours calculation)
   const [liveSession, setLiveSession] = useState(null);
   const [nowTick, setNowTick] = useState(Date.now());
   const notifiedKeysRef = useRef(new Set());
@@ -968,7 +979,7 @@ export default function App() {
     return tch?.meetUrl?.trim() || "";
   };
 
-  // حساب الساعات يعتمد حصراً على التقارير المسجلة في state.records (بدون أي حساب لوقت Zoom)
+  // حساب الساعات يعتمد حصراً على التقارير اليدوية (ويستبعد أي سجل قديم جاي من Zoom/Meet)
   const getTeacherMinutesForMonth = (
     teacherId,
     monthKey = currentMonthKey
@@ -976,6 +987,7 @@ export default function App() {
     return state.records
       .filter((r) => {
         if (r.teacherId !== teacherId) return false;
+        if (isLiveMeetingRecord(r)) return false;
         if (!countsTowardsHours(r.attendance)) return false;
         return getMonthKeyFromDate(r.date || r.createdAt) === monthKey;
       })
@@ -1001,7 +1013,10 @@ export default function App() {
     const breakdown = state.teachers.map((tch) => {
       const mins = monthRecords
         .filter(
-          (r) => r.teacherId === tch.id && countsTowardsHours(r.attendance)
+          (r) =>
+            r.teacherId === tch.id &&
+            !isLiveMeetingRecord(r) &&
+            countsTowardsHours(r.attendance)
         )
         .reduce((acc, r) => acc + (Number(r.durationMins) || 0), 0);
       return {
@@ -1590,6 +1605,7 @@ export default function App() {
 
     const newRecord = {
       id: `rec_${Date.now()}`,
+      source: "manual_report",
       teacherId,
       teacherName: tch?.name || "معلم",
       studentId: std.id,
@@ -1619,7 +1635,9 @@ export default function App() {
   const buildStudentReportText = (student) => {
     if (!student) return "";
     const tch = getTeacherById(student.teacherId);
-    const stdRecords = state.records.filter((r) => r.studentId === student.id);
+    const stdRecords = state.records.filter(
+      (r) => r.studentId === student.id && !isLiveMeetingRecord(r)
+    );
     const presentCount = stdRecords.filter(
       (r) => r.attendance === "present"
     ).length;
@@ -1699,8 +1717,9 @@ export default function App() {
 
   const adminFilteredRecords = useMemo(() => {
     const q = adminRecordFilter.trim().toLowerCase();
-    if (!q) return state.records;
-    return state.records.filter(
+    const visibleRecords = state.records.filter((r) => !isLiveMeetingRecord(r));
+    if (!q) return visibleRecords;
+    return visibleRecords.filter(
       (r) =>
         (r.teacherName || "").toLowerCase().includes(q) ||
         (r.studentName || "").toLowerCase().includes(q) ||
@@ -1975,7 +1994,9 @@ export default function App() {
                 zoomUrl={getStudentZoomLink(loggedInStudent)}
                 meetUrl={getStudentMeetLink(loggedInStudent)}
                 records={state.records.filter(
-                  (r) => r.studentId === loggedInStudent.id
+                  (r) =>
+                    r.studentId === loggedInStudent.id &&
+                    !isLiveMeetingRecord(r)
                 )}
                 sessions={state.sessions.filter(
                   (s) => s.studentId === loggedInStudent.id
@@ -2133,7 +2154,9 @@ export default function App() {
                     student={loggedInParentStudent}
                     teacher={getTeacherById(loggedInParentStudent.teacherId)}
                     records={state.records.filter(
-                      (r) => r.studentId === loggedInParentStudent.id
+                      (r) =>
+                        r.studentId === loggedInParentStudent.id &&
+                        !isLiveMeetingRecord(r)
                     )}
                     targets={state.monthlyTargets.filter(
                       (t) => t.studentId === loggedInParentStudent.id
@@ -3791,7 +3814,7 @@ export default function App() {
                           <FileText className="w-5 h-5 text-[#12463a]" />
                           <span>سجلات الحصص والساعات</span>
                           <span className="rounded-full bg-[#fbf9f5] border border-stone-200 px-2.5 py-0.5 text-xs font-bold text-stone-600">
-                            {state.records.length}
+                            {adminFilteredRecords.length}
                           </span>
                         </h3>
                         {adminRecordsOpen ? (
