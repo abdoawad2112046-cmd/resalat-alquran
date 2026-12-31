@@ -41,6 +41,7 @@ const SUPABASE_ANON_KEY =
 
 const ADMIN_PASSCODE = "Risaltelquran###21112007";
 const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v5";
+const CENTER_LOGO_URL = "/IMG-20261231-WA0000.jpg";
 
 const DAYS_OF_WEEK = [
   "السبت",
@@ -356,6 +357,39 @@ async function saveCloudState(stateObj) {
     throw new Error(`HTTP ${res.status}`);
   }
   return true;
+}
+
+function CenterLogo({
+  className = "w-12 h-12",
+  rounded = "rounded-2xl",
+  padded = true,
+}) {
+  const [imgError, setImgError] = useState(false);
+
+  if (imgError) {
+    return (
+      <div
+        className={`${className} ${rounded} bg-amber-400/15 border border-amber-300/40 flex items-center justify-center text-amber-300 shrink-0`}
+      >
+        <BookOpen className="w-1/2 h-1/2" />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`${className} ${rounded} bg-[#f7f4ed] border border-amber-300/60 shadow-md overflow-hidden flex items-center justify-center shrink-0 ${
+        padded ? "p-1.5" : ""
+      }`}
+    >
+      <img
+        src={CENTER_LOGO_URL}
+        alt="شعار مركز رسالة القرآن التعليمية"
+        onError={() => setImgError(true)}
+        className="w-full h-full object-contain"
+      />
+    </div>
+  );
 }
 
 export default function App() {
@@ -1556,8 +1590,12 @@ export default function App() {
         className="min-h-screen bg-gradient-to-b from-[#0b2e26] via-[#114237] to-[#08211b] text-[#f9f5ec] flex items-center justify-center p-4 sm:p-6 font-sans"
       >
         <div className="max-w-2xl w-full rounded-[2rem] bg-white/[0.06] backdrop-blur-xl border border-amber-300/25 shadow-2xl p-7 sm:p-10 text-center space-y-6">
-          <div className="mx-auto w-16 h-16 rounded-2xl bg-amber-400/15 border border-amber-300/40 flex items-center justify-center text-amber-300 shadow-inner">
-            <BookOpen className="w-8 h-8" />
+          <div className="mx-auto flex flex-col items-center gap-2">
+            <CenterLogo
+              className="w-24 h-24 sm:w-28 sm:h-28"
+              rounded="rounded-3xl"
+              padded
+            />
           </div>
 
           <div className="space-y-1">
@@ -1630,9 +1668,13 @@ export default function App() {
                 type="button"
                 onClick={() => setShowIntroGate(true)}
                 title="عرض شاشة الآية والدعاء"
-                className="w-12 h-12 rounded-2xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-300/35 flex items-center justify-center text-amber-300 transition shrink-0"
+                className="group transition hover:scale-[1.03] active:scale-[0.98] shrink-0"
               >
-                <BookOpen className="w-6 h-6" />
+                <CenterLogo
+                  className="w-12 h-12 sm:w-14 sm:h-14"
+                  rounded="rounded-2xl"
+                  padded
+                />
               </button>
               <div>
                 <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
