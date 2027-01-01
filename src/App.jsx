@@ -150,38 +150,6 @@ function to24Hour(hour12, minuteStr, period) {
   return { hour24: h, minute: m };
 }
 
-function scheduleItemToSortMinutes(item) {
-  if (!item) return Number.MAX_SAFE_INTEGER;
-  if (item.fromHour) {
-    const { hour24, minute } = to24Hour(
-      item.fromHour,
-      item.fromMinute || "00",
-      item.fromPeriod || "ص"
-    );
-    return hour24 * 60 + minute;
-  }
-  const raw = String(item.time || "");
-  const match = raw.match(/(\d{1,2}):(\d{2})\s*(ص|م)?/);
-  if (!match) return Number.MAX_SAFE_INTEGER;
-  const { hour24, minute } = to24Hour(
-    match[1],
-    match[2],
-    match[3] || "ص"
-  );
-  return hour24 * 60 + minute;
-}
-
-function sortScheduleItemsByTime(items = []) {
-  return [...items].sort((a, b) => {
-    const diff = scheduleItemToSortMinutes(a) - scheduleItemToSortMinutes(b);
-    if (diff !== 0) return diff;
-    return String(a.studentName || "").localeCompare(
-      String(b.studentName || ""),
-      "ar"
-    );
-  });
-}
-
 function getTimezoneOffsetMinutes(timeZone, dateObj) {
   try {
     const parts = new Intl.DateTimeFormat("en-US", {
@@ -1901,6 +1869,14 @@ export default function App() {
       return;
     }
 
+    if (!sessionHomework.trim()) {
+      showToast(
+        "يجب كتابة الواجب المطلوب أولاً؛ لن يُرفع التقرير ولن تُحسب الحصة بدونه.",
+        "warning"
+      );
+      return;
+    }
+
     const mins = Math.max(0, Number(sessionDurationMins) || 0);
     const countedMins = countsTowardsHours(sessionAttendance) ? mins : 0;
 
@@ -2012,12 +1988,10 @@ export default function App() {
   }, [state.students, state.teachers, adminSearch]);
 
   const adminFilteredSchedules = useMemo(() => {
-    const base = !adminScheduleFilterTeacherId
-      ? state.schedules
-      : state.schedules.filter(
-          (item) => item.teacherId === adminScheduleFilterTeacherId
-        );
-    return sortScheduleItemsByTime(base);
+    if (!adminScheduleFilterTeacherId) return state.schedules;
+    return state.schedules.filter(
+      (item) => item.teacherId === adminScheduleFilterTeacherId
+    );
   }, [state.schedules, adminScheduleFilterTeacherId]);
 
   const adminFilteredRecords = useMemo(() => {
@@ -2438,7 +2412,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* إخوة البيت على نفس الكود — الضغط على الاسم يفتح جدوله */}
                 {studentSiblings.length > 1 && (
                   <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs font-extrabold text-[#12463a]">
@@ -2669,7 +2642,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* شريط تبديل الإخوة في العائلة */}
                 {parentFamilyStudents.length > 1 && (
                   <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs font-extrabold text-[#12463a]">
@@ -2968,22 +2940,20 @@ export default function App() {
                           الجدول الأسبوعي للمعلم (بتوقيت مصر)
                         </h3>
                         <p className="text-xs text-stone-500 mt-0.5">
-                          مرتب زمنياً من الصباح إلى المساء • اليوم المميز: {todayArabicName}
+                          منظم حسب أيام الأسبوع • اليوم المميز: {todayArabicName}
                         </p>
                       </div>
                       <span className="inline-flex items-center rounded-full bg-[#12463a]/10 text-[#12463a] px-3 py-1 text-xs font-bold shrink-0">
-                        ترتيب زمني
+                        عرض فقط
                       </span>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {DAYS_OF_WEEK.map((dayName) => {
-                        const dayLessons = sortScheduleItemsByTime(
-                          state.schedules.filter(
-                            (item) =>
-                              item.teacherId === loggedInTeacher.id &&
-                              item.day === dayName
-                          )
+                        const dayLessons = state.schedules.filter(
+                          (item) =>
+                            item.teacherId === loggedInTeacher.id &&
+                            item.day === dayName
                         );
                         const isToday = dayName === todayArabicName;
                         return (
@@ -3351,14 +3321,15 @@ export default function App() {
 
                         <div>
                           <label className="block text-xs font-bold text-stone-700 mb-1">
-                            الواجب المطلوب
+                            الواجب المطلوب <span className="text-rose-600">*</span>
                           </label>
                           <input
                             type="text"
+                            required
                             value={sessionHomework}
                             onChange={(e) => setSessionHomework(e.target.value)}
-                            placeholder="مثال: حفظ الوجه الثاني + مراجعة"
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            placeholder="مثال: حفظ الوجه الثاني + مراجعة (إلزامي لرفع التقرير)"
+                            className="w-full rounded-xl border border-amber-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#12463a]"
                           />
                         </div>
 
@@ -3740,7 +3711,6 @@ export default function App() {
                           </div>
                         </div>
 
-                        {/* ربط إخوة العائلة بكود ولي أمر مشترك */}
                         {!editingStudentId && (
                           <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2.5">
                             <label className="block text-xs font-extrabold text-[#12463a]">
@@ -4748,7 +4718,7 @@ function StudentScheduleView({
   const studentTz = student?.timezone || EGYPT_TIMEZONE;
 
   const convertedItems = useMemo(() => {
-    const mapped = schedules.map((item) => {
+    return schedules.map((item) => {
       const converted = convertEgyptScheduleToStudentZone(item, studentTz);
       return {
         ...item,
@@ -4756,7 +4726,6 @@ function StudentScheduleView({
         localRange: converted.rangeText,
       };
     });
-    return sortScheduleItemsByTime(mapped);
   }, [schedules, studentTz]);
 
   return (
@@ -4779,8 +4748,8 @@ function StudentScheduleView({
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {DAYS_OF_WEEK.map((dayName) => {
-          const dayLessons = sortScheduleItemsByTime(
-            convertedItems.filter((item) => item.localDay === dayName)
+          const dayLessons = convertedItems.filter(
+            (item) => item.localDay === dayName
           );
           const isToday = dayName === todayArabicName;
 
