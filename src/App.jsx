@@ -183,7 +183,6 @@ function getTimezoneOffsetMinutes(timeZone, dateObj) {
 }
 
 function dayNameToWeekdayIndex(dayName) {
-  // JS getDay(): 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
   const map = {
     الأحد: 0,
     الإثنين: 1,
@@ -252,7 +251,6 @@ function formatDateInZone(dateObj, timeZone) {
   }
 }
 
-// تحويل موعد الجدول (المضاف بتوقيت مصر) إلى توقيت منطقة الطالب
 function convertEgyptScheduleToStudentZone(item, studentTimezone) {
   const targetTz = studentTimezone || EGYPT_TIMEZONE;
   const fromEgypt = to24Hour(
@@ -266,9 +264,8 @@ function convertEgyptScheduleToStudentZone(item, studentTimezone) {
     item?.toPeriod || "م"
   );
 
-  // نستخدم تاريخ مرجعي ثابت (أسبوع يبدأ من السبت 2027-01-02)
   const baseIdx = dayNameToWeekdayIndex(item?.day || "السبت");
-  const offsetFromSat = (baseIdx + 1) % 7; // السبت=0, الأحد=1 ... الجمعة=6
+  const offsetFromSat = (baseIdx + 1) % 7;
   const refDay = 2 + offsetFromSat;
 
   const makeInstantFromEgypt = (h24, min) => {
@@ -678,6 +675,7 @@ export default function App() {
 
   const [parentCodeInput, setParentCodeInput] = useState("");
   const [loggedInParentStudentId, setLoggedInParentStudentId] = useState(null);
+  const [parentSelectedStudentId, setParentSelectedStudentId] = useState("ALL");
   const [parentTab, setParentTab] = useState("reports");
 
   const [teacherCodeInput, setTeacherCodeInput] = useState("");
@@ -712,6 +710,9 @@ export default function App() {
   const [studentTeacherId, setStudentTeacherId] = useState("");
   const [studentZoom, setStudentZoom] = useState("");
   const [studentZoomCustom, setStudentZoomCustom] = useState(false);
+  const [studentFamilyMode, setStudentFamilyMode] = useState("new"); // "new" | "sibling" | "custom"
+  const [siblingStudentId, setSiblingStudentId] = useState("");
+  const [customFamilyParentCode, setCustomFamilyParentCode] = useState("");
   const [editingStudentCode, setEditingStudentCode] = useState("");
   const [editingParentCode, setEditingParentCode] = useState("");
   const [editingStudentId, setEditingStudentId] = useState(null);
@@ -1149,6 +1150,16 @@ export default function App() {
   const getTeacherById = (id) => state.teachers.find((t) => t.id === id) || null;
   const getStudentById = (id) => state.students.find((s) => s.id === id) || null;
 
+  const getFamilySiblings = (student) => {
+    if (!student) return [];
+    const code = (student.parentCode || "").trim().toUpperCase();
+    if (!code) return [student];
+    const matches = state.students.filter(
+      (s) => (s.parentCode || "").trim().toUpperCase() === code
+    );
+    return matches.length > 0 ? matches : [student];
+  };
+
   const getStudentZoomLink = (student) => {
     if (!student) return "";
     if (student.zoomUrl && student.zoomUrl.trim()) return student.zoomUrl.trim();
@@ -1415,6 +1426,9 @@ export default function App() {
     setStudentTeacherId("");
     setStudentZoom("");
     setStudentZoomCustom(false);
+    setStudentFamilyMode("new");
+    setSiblingStudentId("");
+    setCustomFamilyParentCode("");
     setEditingStudentCode("");
     setEditingParentCode("");
     setEditingStudentId(null);
@@ -1466,10 +1480,23 @@ export default function App() {
       return;
     }
 
+    let resolvedParentCode = generateCode("PRT");
+    if (studentFamilyMode === "sibling" && siblingStudentId) {
+      const sibling = getStudentById(siblingStudentId);
+      if (sibling?.parentCode) {
+        resolvedParentCode = sibling.parentCode.trim().toUpperCase();
+      }
+    } else if (
+      studentFamilyMode === "custom" &&
+      customFamilyParentCode.trim()
+    ) {
+      resolvedParentCode = customFamilyParentCode.trim().toUpperCase();
+    }
+
     const newStudent = {
       id: `std_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       code: generateCode("STD"),
-      parentCode: generateCode("PRT"),
+      parentCode: resolvedParentCode,
       name: studentName.trim(),
       age: studentAge.trim(),
       timezone: resolvedTz,
@@ -1538,7 +1565,10 @@ export default function App() {
     });
     if (editingStudentId === id) resetStudentForm();
     if (loggedInStudentId === id) setLoggedInStudentId(null);
-    if (loggedInParentStudentId === id) setLoggedInParentStudentId(null);
+    if (loggedInParentStudentId === id) {
+      setLoggedInParentStudentId(null);
+      setParentSelectedStudentId("ALL");
+    }
     showToast("تم حذف الطالب وسجلاته نهائياً", "info");
   };
 
@@ -1635,9 +1665,16 @@ export default function App() {
       state.students.find((s) => s.code.toUpperCase() === code);
     if (found) {
       setLoggedInParentStudentId(found.id);
+      setParentSelectedStudentId("ALL");
       setParentTab("reports");
       setAuthError("");
-      showToast(`تم فتح ملف المتابعة الخاص بالطالب ${found.name}`, "success");
+      const familyCount = getFamilySiblings(found).length;
+      showToast(
+        familyCount > 1
+          ? `تم فتح ملف المتابعة للعائلة (${familyCount} إخوة)`
+          : `تم فتح ملف المتابعة الخاص بالطالب ${found.name}`,
+        "success"
+      );
     } else {
       setAuthError("كود ولي الأمر غير موجود، تأكد من الكود أو أعد المحاولة.");
     }
@@ -1930,10 +1967,35 @@ export default function App() {
     [state.students, loggedInStudentId]
   );
 
+  const studentSiblings = useMemo(
+    () => getFamilySiblings(loggedInStudent),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [loggedInStudent, state.students]
+  );
+
   const loggedInParentStudent = useMemo(
     () => state.students.find((s) => s.id === loggedInParentStudentId) || null,
     [state.students, loggedInParentStudentId]
   );
+
+  const parentFamilyStudents = useMemo(
+    () => getFamilySiblings(loggedInParentStudent),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [loggedInParentStudent, state.students]
+  );
+
+  const parentActiveStudents = useMemo(() => {
+    if (parentSelectedStudentId === "ALL") return parentFamilyStudents;
+    const found = parentFamilyStudents.find(
+      (s) => s.id === parentSelectedStudentId
+    );
+    return found ? [found] : parentFamilyStudents;
+  }, [parentFamilyStudents, parentSelectedStudentId]);
+
+  const parentChatTargetId =
+    parentSelectedStudentId !== "ALL"
+      ? parentSelectedStudentId
+      : loggedInParentStudent?.id || "";
 
   if (showIntroGate) {
     return (
@@ -2183,7 +2245,7 @@ export default function App() {
             ) : (
               <div className="space-y-6">
                 <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setStudentTab("overview")}
@@ -2222,6 +2284,35 @@ export default function App() {
                     <span>خروج</span>
                   </button>
                 </div>
+
+                {/* إخوة البيت على نفس الجهاز */}
+                {studentSiblings.length > 1 && (
+                  <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-extrabold text-[#12463a]">
+                      <Users className="w-4 h-4 text-amber-700" />
+                      <span>إخوة البيت ({studentSiblings.length}):</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {studentSiblings.map((sib) => {
+                        const active = sib.id === loggedInStudent.id;
+                        return (
+                          <button
+                            key={sib.id}
+                            type="button"
+                            onClick={() => setLoggedInStudentId(sib.id)}
+                            className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                              active
+                                ? "bg-amber-400 text-[#0b342b] shadow-sm"
+                                : "bg-[#fbf9f5] text-stone-700 border border-stone-200 hover:bg-stone-100"
+                            }`}
+                          >
+                            {sib.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {studentTab === "schedule" ? (
                   <StudentScheduleView
@@ -2311,10 +2402,10 @@ export default function App() {
                   </div>
                   <div>
                     <h2 className="text-lg font-bold text-stone-900">
-                      متابعة ولي الأمر (تقارير الطالب)
+                      متابعة ولي الأمر (تقارير العائلة)
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل كود ولي الأمر للاطلاع على تقارير الطالب، جدوله، والتواصل مع الإدارة.
+                      أدخل كود ولي الأمر المشترك للاطلاع على تقارير كل الأبناء، جداولهم، والتواصل مع الإدارة.
                     </p>
                   </div>
                 </div>
@@ -2344,7 +2435,7 @@ export default function App() {
                     type="submit"
                     className="w-full rounded-xl bg-[#12463a] hover:bg-[#0b342b] active:scale-[0.99] text-white font-bold py-3 text-sm shadow-sm transition"
                   >
-                    عرض تقارير الطالب
+                    عرض تقارير الأبناء
                   </button>
                 </form>
               </div>
@@ -2362,7 +2453,12 @@ export default function App() {
                       }`}
                     >
                       <FileText className="w-4 h-4" />
-                      <span>تقارير الطالب</span>
+                      <span>
+                        {parentSelectedStudentId === "ALL" &&
+                        parentFamilyStudents.length > 1
+                          ? "تقارير العائلة"
+                          : "تقارير الطالب"}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -2390,7 +2486,7 @@ export default function App() {
                         شات مع الإدارة (
                         {
                           state.messages.filter(
-                            (m) => m.studentId === loggedInParentStudent.id
+                            (m) => m.studentId === parentChatTargetId
                           ).length
                         }
                         )
@@ -2401,6 +2497,7 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setLoggedInParentStudentId(null);
+                      setParentSelectedStudentId("ALL");
                       setParentCodeInput("");
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2 text-xs font-bold transition"
@@ -2410,19 +2507,64 @@ export default function App() {
                   </button>
                 </div>
 
+                {/* شريط تبديل الإخوة في العائلة */}
+                {parentFamilyStudents.length > 1 && (
+                  <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-extrabold text-[#12463a]">
+                      <Users className="w-4 h-4 text-amber-700" />
+                      <span>
+                        أبناء العائلة ({parentFamilyStudents.length}) — كود:{" "}
+                        <span className="font-mono">
+                          {loggedInParentStudent.parentCode}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setParentSelectedStudentId("ALL")}
+                        className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                          parentSelectedStudentId === "ALL"
+                            ? "bg-amber-400 text-[#0b342b] shadow-sm"
+                            : "bg-[#fbf9f5] text-stone-700 border border-stone-200 hover:bg-stone-100"
+                        }`}
+                      >
+                        الكل
+                      </button>
+                      {parentFamilyStudents.map((child) => (
+                        <button
+                          key={child.id}
+                          type="button"
+                          onClick={() => setParentSelectedStudentId(child.id)}
+                          className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                            parentSelectedStudentId === child.id
+                              ? "bg-amber-400 text-[#0b342b] shadow-sm"
+                              : "bg-[#fbf9f5] text-stone-700 border border-stone-200 hover:bg-stone-100"
+                          }`}
+                        >
+                          تقرير {child.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {parentTab === "chat" ? (
                   <ChatBox
-                    title={`شات ولي الأمر مع الإدارة (بخصوص الطالب: ${loggedInParentStudent.name})`}
+                    title={`شات ولي الأمر مع الإدارة (بخصوص الطالب: ${
+                      getStudentById(parentChatTargetId)?.name ||
+                      loggedInParentStudent.name
+                    })`}
                     myRole="parent"
                     messages={state.messages.filter(
-                      (m) => m.studentId === loggedInParentStudent.id
+                      (m) => m.studentId === parentChatTargetId
                     )}
                     value={parentChatInput}
                     onChange={setParentChatInput}
                     onSend={() => {
                       if (!parentChatInput.trim()) return;
                       sendParentAdminMessage({
-                        studentId: loggedInParentStudent.id,
+                        studentId: parentChatTargetId,
                         senderRole: "parent",
                         text: parentChatInput,
                       });
@@ -2430,53 +2572,59 @@ export default function App() {
                     }}
                   />
                 ) : parentTab === "schedule" ? (
-                  <StudentScheduleView
-                    student={loggedInParentStudent}
-                    teacher={getTeacherById(loggedInParentStudent.teacherId)}
-                    schedules={state.schedules.filter(
-                      (item) =>
-                        item.studentId === loggedInParentStudent.id ||
-                        (!item.studentId &&
-                          item.teacherId === loggedInParentStudent.teacherId)
-                    )}
-                    todayArabicName={todayArabicName}
-                    onStartZoom={(url) =>
-                      startMeetingSession({
-                        actorRole: "parent",
-                        teacherId: loggedInParentStudent.teacherId,
-                        studentId: loggedInParentStudent.id,
-                        meetingUrl:
-                          url || getStudentZoomLink(loggedInParentStudent),
-                        platformName: "Zoom",
-                      })
-                    }
-                    onStartMeet={(url) =>
-                      startMeetingSession({
-                        actorRole: "parent",
-                        teacherId: loggedInParentStudent.teacherId,
-                        studentId: loggedInParentStudent.id,
-                        meetingUrl:
-                          url || getStudentMeetLink(loggedInParentStudent),
-                        platformName: "Google Meet",
-                      })
-                    }
-                  />
+                  <div className="space-y-6">
+                    {parentActiveStudents.map((child) => (
+                      <StudentScheduleView
+                        key={child.id}
+                        student={child}
+                        teacher={getTeacherById(child.teacherId)}
+                        schedules={state.schedules.filter(
+                          (item) =>
+                            item.studentId === child.id ||
+                            (!item.studentId &&
+                              item.teacherId === child.teacherId)
+                        )}
+                        todayArabicName={todayArabicName}
+                        onStartZoom={(url) =>
+                          startMeetingSession({
+                            actorRole: "parent",
+                            teacherId: child.teacherId,
+                            studentId: child.id,
+                            meetingUrl: url || getStudentZoomLink(child),
+                            platformName: "Zoom",
+                          })
+                        }
+                        onStartMeet={(url) =>
+                          startMeetingSession({
+                            actorRole: "parent",
+                            teacherId: child.teacherId,
+                            studentId: child.id,
+                            meetingUrl: url || getStudentMeetLink(child),
+                            platformName: "Google Meet",
+                          })
+                        }
+                      />
+                    ))}
+                  </div>
                 ) : (
-                  <ParentReportsView
-                    student={loggedInParentStudent}
-                    teacher={getTeacherById(loggedInParentStudent.teacherId)}
-                    records={state.records.filter(
-                      (r) =>
-                        r.studentId === loggedInParentStudent.id &&
-                        !isLiveMeetingRecord(r)
-                    )}
-                    targets={state.monthlyTargets.filter(
-                      (t) => t.studentId === loggedInParentStudent.id
-                    )}
-                    onShareReport={() =>
-                      handleShareReport(loggedInParentStudent)
-                    }
-                  />
+                  <div className="space-y-6">
+                    {parentActiveStudents.map((child) => (
+                      <ParentReportsView
+                        key={child.id}
+                        student={child}
+                        teacher={getTeacherById(child.teacherId)}
+                        records={state.records.filter(
+                          (r) =>
+                            r.studentId === child.id &&
+                            !isLiveMeetingRecord(r)
+                        )}
+                        targets={state.monthlyTargets.filter(
+                          (t) => t.studentId === child.id
+                        )}
+                        onShareReport={() => handleShareReport(child)}
+                      />
+                    ))}
+                  </div>
                 )}
               </div>
             )}
@@ -3445,6 +3593,64 @@ export default function App() {
                           </div>
                         </div>
 
+                        {/* ربط إخوة العائلة بكود ولي أمر مشترك */}
+                        {!editingStudentId && (
+                          <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2.5">
+                            <label className="block text-xs font-extrabold text-[#12463a]">
+                              كود ولي الأمر / ربط إخوة العائلة
+                            </label>
+                            <div className="flex flex-wrap gap-2">
+                              {[
+                                { id: "new", label: "كود عائلة جديد" },
+                                { id: "sibling", label: "ربط بأخ حالي" },
+                                { id: "custom", label: "إدخال كود عائلة" },
+                              ].map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => setStudentFamilyMode(opt.id)}
+                                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                                    studentFamilyMode === opt.id
+                                      ? "bg-[#12463a] text-white"
+                                      : "bg-white text-stone-700 border border-stone-300"
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {studentFamilyMode === "sibling" && (
+                              <select
+                                value={siblingStudentId}
+                                onChange={(e) =>
+                                  setSiblingStudentId(e.target.value)
+                                }
+                                className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+                              >
+                                <option value="">اختر الأخ لنسخ كود ولي الأمر</option>
+                                {state.students.map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.name} ({s.parentCode || s.code})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+
+                            {studentFamilyMode === "custom" && (
+                              <input
+                                type="text"
+                                value={customFamilyParentCode}
+                                onChange={(e) =>
+                                  setCustomFamilyParentCode(e.target.value)
+                                }
+                                placeholder="مثال: PRT-12345"
+                                className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-mono font-bold"
+                              />
+                            )}
+                          </div>
+                        )}
+
                         {editingStudentId && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
@@ -3462,7 +3668,7 @@ export default function App() {
                             </div>
                             <div>
                               <label className="block text-xs font-bold text-stone-700 mb-1">
-                                كود ولي الأمر
+                                كود ولي الأمر (مشترك للإخوة)
                               </label>
                               <input
                                 type="text"
@@ -4107,14 +4313,22 @@ export default function App() {
                       <div className="space-y-3">
                         {filteredStudents.map((std) => {
                           const tch = getTeacherById(std.teacherId);
+                          const siblingsCount = getFamilySiblings(std).length;
                           return (
                             <div
                               key={std.id}
                               className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
                             >
                               <div>
-                                <div className="font-bold text-stone-900">
-                                  {std.name}
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold text-stone-900">
+                                    {std.name}
+                                  </span>
+                                  {siblingsCount > 1 && (
+                                    <span className="rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold">
+                                      عائلة ({siblingsCount} إخوة)
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-xs text-stone-500 mt-0.5">
                                   المعلم: {tch?.name || "غير محدد"} • المنطقة:{" "}
