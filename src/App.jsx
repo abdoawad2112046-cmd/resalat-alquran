@@ -671,6 +671,8 @@ export default function App() {
 
   const [studentCodeInput, setStudentCodeInput] = useState("");
   const [loggedInStudentId, setLoggedInStudentId] = useState(null);
+  const [studentSiblingsList, setStudentSiblingsList] = useState([]);
+  const [studentPickerOpen, setStudentPickerOpen] = useState(false);
   const [studentTab, setStudentTab] = useState("overview");
 
   const [parentCodeInput, setParentCodeInput] = useState("");
@@ -1646,8 +1648,46 @@ export default function App() {
   const handleStudentCodeLogin = (e) => {
     e.preventDefault();
     const code = studentCodeInput.trim().toUpperCase();
-    const found = state.students.find((s) => s.code.toUpperCase() === code);
+    if (!code) {
+      setAuthError("أدخل كود الطالب أو كود العائلة المشترك.");
+      return;
+    }
+
+    const familyByParentCode = state.students.filter(
+      (s) => (s.parentCode || "").trim().toUpperCase() === code
+    );
+
+    if (familyByParentCode.length > 1) {
+      setStudentSiblingsList(familyByParentCode);
+      setStudentPickerOpen(true);
+      setLoggedInStudentId(null);
+      setAuthError("");
+      showToast(
+        `اختر اسم الطالب لفتح جدوله (${familyByParentCode.length} إخوة)`,
+        "info"
+      );
+      return;
+    }
+
+    const found =
+      familyByParentCode[0] ||
+      state.students.find((s) => s.code.toUpperCase() === code);
+
     if (found) {
+      const siblings = getFamilySiblings(found);
+      if (siblings.length > 1) {
+        setStudentSiblingsList(siblings);
+        setStudentPickerOpen(true);
+        setLoggedInStudentId(null);
+        setAuthError("");
+        showToast(
+          `اختر اسم الطالب لفتح جدوله (${siblings.length} إخوة)`,
+          "info"
+        );
+        return;
+      }
+      setStudentSiblingsList([]);
+      setStudentPickerOpen(false);
       setLoggedInStudentId(found.id);
       setStudentTab("overview");
       setAuthError("");
@@ -1967,11 +2007,22 @@ export default function App() {
     [state.students, loggedInStudentId]
   );
 
-  const studentSiblings = useMemo(
-    () => getFamilySiblings(loggedInStudent),
+  const studentSiblings = useMemo(() => {
+    if (studentSiblingsList.length > 0) {
+      const code = (studentSiblingsList[0]?.parentCode || "")
+        .trim()
+        .toUpperCase();
+      if (code) {
+        const refreshed = state.students.filter(
+          (s) => (s.parentCode || "").trim().toUpperCase() === code
+        );
+        if (refreshed.length > 0) return refreshed;
+      }
+      return studentSiblingsList;
+    }
+    return getFamilySiblings(loggedInStudent);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [loggedInStudent, state.students]
-  );
+  }, [studentSiblingsList, loggedInStudent, state.students]);
 
   const loggedInParentStudent = useMemo(
     () => state.students.find((s) => s.id === loggedInParentStudentId) || null,
@@ -2197,7 +2248,72 @@ export default function App() {
         {/* ================= STUDENT VIEW ================= */}
         {activeRole === "student" && (
           <section className="space-y-6">
-            {!loggedInStudent ? (
+            {studentPickerOpen && studentSiblings.length > 1 ? (
+              <div className="max-w-xl mx-auto bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 sm:p-8 space-y-5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-11 h-11 rounded-2xl bg-amber-400/20 text-[#0b342b] border border-amber-400/40 flex items-center justify-center">
+                      <Users className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h2 className="text-lg font-extrabold text-stone-900">
+                        اختر اسم الطالب لفتح جدوله
+                      </h2>
+                      <p className="text-xs text-stone-500">
+                        كود العائلة المشترك:{" "}
+                        <span className="font-mono font-bold text-[#12463a]">
+                          {studentSiblings[0]?.parentCode}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStudentPickerOpen(false);
+                      setStudentSiblingsList([]);
+                      setStudentCodeInput("");
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3 py-1.5 text-xs font-bold"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>خروج</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {studentSiblings.map((sib) => {
+                    const tch = getTeacherById(sib.teacherId);
+                    return (
+                      <button
+                        key={sib.id}
+                        type="button"
+                        onClick={() => {
+                          setLoggedInStudentId(sib.id);
+                          setStudentPickerOpen(false);
+                          setStudentTab("schedule");
+                          showToast(`تم فتح جدول ${sib.name}`, "success");
+                        }}
+                        className="w-full rounded-2xl bg-[#fbf9f5] hover:bg-[#12463a] text-stone-900 hover:text-white border border-amber-900/15 px-5 py-4 flex items-center justify-between gap-3 transition group"
+                      >
+                        <div className="text-right">
+                          <div className="text-base font-extrabold">
+                            {sib.name}
+                          </div>
+                          <div className="text-xs text-stone-500 group-hover:text-amber-100">
+                            {tch?.name ? `المعلم: ${tch.name}` : "جدول الطالب"}
+                          </div>
+                        </div>
+                        <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 text-[#0b342b] px-3.5 py-2 text-xs font-extrabold">
+                          <Calendar className="w-3.5 h-3.5" />
+                          <span>الجدول</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : !loggedInStudent ? (
               <div className="max-w-xl mx-auto bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 sm:p-8">
                 <div className="flex items-center gap-3 mb-3">
                   <div className="w-11 h-11 rounded-2xl bg-[#12463a]/10 text-[#12463a] border border-[#12463a]/20 flex items-center justify-center">
@@ -2208,7 +2324,7 @@ export default function App() {
                       دخول الطالب بالكود
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل الكود الخاص بك لعرض حصصك، جدولك، وواجباتك.
+                      أدخل الكود الخاص بك أو كود العائلة المشترك للإخوة لعرض الأسماء والجدول.
                     </p>
                   </div>
                 </div>
@@ -2219,13 +2335,13 @@ export default function App() {
                 >
                   <div>
                     <label className="block text-xs font-bold text-stone-700 mb-1.5">
-                      كود الطالب
+                      كود الطالب / كود العائلة
                     </label>
                     <input
                       type="text"
                       value={studentCodeInput}
                       onChange={(e) => setStudentCodeInput(e.target.value)}
-                      placeholder="مثال: STD-12345"
+                      placeholder="مثال: STD-12345 أو PRT-12345"
                       className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] focus:bg-white px-4 py-3 text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#12463a] transition"
                     />
                   </div>
@@ -2276,6 +2392,8 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setLoggedInStudentId(null);
+                      setStudentSiblingsList([]);
+                      setStudentPickerOpen(false);
                       setStudentCodeInput("");
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2 text-xs font-bold transition"
@@ -2285,24 +2403,31 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* إخوة البيت على نفس الجهاز */}
+                {/* إخوة البيت على نفس الكود — الضغط على الاسم يفتح جدوله */}
                 {studentSiblings.length > 1 && (
                   <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs font-extrabold text-[#12463a]">
                       <Users className="w-4 h-4 text-amber-700" />
-                      <span>إخوة البيت ({studentSiblings.length}):</span>
+                      <span>إخوة العائلة ({studentSiblings.length}):</span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       {studentSiblings.map((sib) => {
-                        const active = sib.id === loggedInStudent.id;
+                        const active =
+                          sib.id === loggedInStudent.id &&
+                          studentTab === "schedule";
                         return (
                           <button
                             key={sib.id}
                             type="button"
-                            onClick={() => setLoggedInStudentId(sib.id)}
+                            onClick={() => {
+                              setLoggedInStudentId(sib.id);
+                              setStudentTab("schedule");
+                            }}
                             className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
                               active
                                 ? "bg-amber-400 text-[#0b342b] shadow-sm"
+                                : sib.id === loggedInStudent.id
+                                ? "bg-[#12463a] text-white"
                                 : "bg-[#fbf9f5] text-stone-700 border border-stone-200 hover:bg-stone-100"
                             }`}
                           >
@@ -2382,6 +2507,8 @@ export default function App() {
                     onShareReport={() => handleShareReport(loggedInStudent)}
                     onLogout={() => {
                       setLoggedInStudentId(null);
+                      setStudentSiblingsList([]);
+                      setStudentPickerOpen(false);
                       setStudentCodeInput("");
                     }}
                   />
