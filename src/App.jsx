@@ -150,6 +150,38 @@ function to24Hour(hour12, minuteStr, period) {
   return { hour24: h, minute: m };
 }
 
+function scheduleItemToSortMinutes(item) {
+  if (!item) return Number.MAX_SAFE_INTEGER;
+  if (item.fromHour) {
+    const { hour24, minute } = to24Hour(
+      item.fromHour,
+      item.fromMinute || "00",
+      item.fromPeriod || "ص"
+    );
+    return hour24 * 60 + minute;
+  }
+  const raw = String(item.time || "");
+  const match = raw.match(/(\d{1,2}):(\d{2})\s*(ص|م)?/);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  const { hour24, minute } = to24Hour(
+    match[1],
+    match[2],
+    match[3] || "ص"
+  );
+  return hour24 * 60 + minute;
+}
+
+function sortScheduleItemsByTime(items = []) {
+  return [...items].sort((a, b) => {
+    const diff = scheduleItemToSortMinutes(a) - scheduleItemToSortMinutes(b);
+    if (diff !== 0) return diff;
+    return String(a.studentName || "").localeCompare(
+      String(b.studentName || ""),
+      "ar"
+    );
+  });
+}
+
 function getTimezoneOffsetMinutes(timeZone, dateObj) {
   try {
     const parts = new Intl.DateTimeFormat("en-US", {
@@ -1980,10 +2012,12 @@ export default function App() {
   }, [state.students, state.teachers, adminSearch]);
 
   const adminFilteredSchedules = useMemo(() => {
-    if (!adminScheduleFilterTeacherId) return state.schedules;
-    return state.schedules.filter(
-      (item) => item.teacherId === adminScheduleFilterTeacherId
-    );
+    const base = !adminScheduleFilterTeacherId
+      ? state.schedules
+      : state.schedules.filter(
+          (item) => item.teacherId === adminScheduleFilterTeacherId
+        );
+    return sortScheduleItemsByTime(base);
   }, [state.schedules, adminScheduleFilterTeacherId]);
 
   const adminFilteredRecords = useMemo(() => {
@@ -2934,20 +2968,22 @@ export default function App() {
                           الجدول الأسبوعي للمعلم (بتوقيت مصر)
                         </h3>
                         <p className="text-xs text-stone-500 mt-0.5">
-                          منظم حسب أيام الأسبوع • اليوم المميز: {todayArabicName}
+                          مرتب زمنياً من الصباح إلى المساء • اليوم المميز: {todayArabicName}
                         </p>
                       </div>
                       <span className="inline-flex items-center rounded-full bg-[#12463a]/10 text-[#12463a] px-3 py-1 text-xs font-bold shrink-0">
-                        عرض فقط
+                        ترتيب زمني
                       </span>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {DAYS_OF_WEEK.map((dayName) => {
-                        const dayLessons = state.schedules.filter(
-                          (item) =>
-                            item.teacherId === loggedInTeacher.id &&
-                            item.day === dayName
+                        const dayLessons = sortScheduleItemsByTime(
+                          state.schedules.filter(
+                            (item) =>
+                              item.teacherId === loggedInTeacher.id &&
+                              item.day === dayName
+                          )
                         );
                         const isToday = dayName === todayArabicName;
                         return (
@@ -4712,7 +4748,7 @@ function StudentScheduleView({
   const studentTz = student?.timezone || EGYPT_TIMEZONE;
 
   const convertedItems = useMemo(() => {
-    return schedules.map((item) => {
+    const mapped = schedules.map((item) => {
       const converted = convertEgyptScheduleToStudentZone(item, studentTz);
       return {
         ...item,
@@ -4720,6 +4756,7 @@ function StudentScheduleView({
         localRange: converted.rangeText,
       };
     });
+    return sortScheduleItemsByTime(mapped);
   }, [schedules, studentTz]);
 
   return (
@@ -4742,8 +4779,8 @@ function StudentScheduleView({
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {DAYS_OF_WEEK.map((dayName) => {
-          const dayLessons = convertedItems.filter(
-            (item) => item.localDay === dayName
+          const dayLessons = sortScheduleItemsByTime(
+            convertedItems.filter((item) => item.localDay === dayName)
           );
           const isToday = dayName === todayArabicName;
 
