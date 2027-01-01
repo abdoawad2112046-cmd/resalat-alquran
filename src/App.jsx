@@ -150,6 +150,59 @@ function to24Hour(hour12, minuteStr, period) {
   return { hour24: h, minute: m };
 }
 
+function getScheduleSortMinutes(item) {
+  const { hour24, minute } = to24Hour(
+    item?.fromHour || "12",
+    item?.fromMinute || "00",
+    item?.fromPeriod || "ص"
+  );
+  return hour24 * 60 + minute;
+}
+
+function dedupeAndSortSchedules(list = []) {
+  const byId = new Map();
+  for (const item of list) {
+    if (!item || !item.id) continue;
+    const prev = byId.get(item.id);
+    if (!prev) {
+      byId.set(item.id, item);
+    } else {
+      const prevT = new Date(prev.updatedAt || prev.createdAt || 0).getTime();
+      const nextT = new Date(item.updatedAt || item.createdAt || 0).getTime();
+      if (nextT >= prevT) byId.set(item.id, item);
+    }
+  }
+
+  const seenSlot = new Set();
+  const unique = [];
+  for (const item of byId.values()) {
+    const slotKey = [
+      item.teacherId || "",
+      item.day || "",
+      item.fromHour || "",
+      item.fromMinute || "",
+      item.fromPeriod || "",
+      item.toHour || "",
+      item.toMinute || "",
+      item.toPeriod || "",
+      (item.studentId || item.studentName || "").trim(),
+      (item.lesson || "").trim(),
+    ].join("|");
+    if (seenSlot.has(slotKey)) continue;
+    seenSlot.add(slotKey);
+    unique.push(item);
+  }
+
+  return unique.sort((a, b) => {
+    const diff = getScheduleSortMinutes(a) - getScheduleSortMinutes(b);
+    if (diff !== 0) return diff;
+    return String(a.studentName || "").localeCompare(
+      String(b.studentName || ""),
+      "ar"
+    );
+  });
+}
+
 function getTimezoneOffsetMinutes(timeZone, dateObj) {
   try {
     const parts = new Intl.DateTimeFormat("en-US", {
@@ -305,6 +358,7 @@ const INITIAL_STATE = {
   deletedTargets: {},
   deletedTeachers: {},
   deletedStudents: {},
+  deletedSchedules: {},
 };
 
 function generateCode(prefix) {
@@ -388,6 +442,10 @@ function normalizeState(raw) {
     deletedStudents:
       raw.deletedStudents && typeof raw.deletedStudents === "object"
         ? raw.deletedStudents
+        : {},
+    deletedSchedules:
+      raw.deletedSchedules && typeof raw.deletedSchedules === "object"
+        ? raw.deletedSchedules
         : {},
   };
 }
@@ -903,6 +961,10 @@ export default function App() {
             prev.deletedStudents,
             cloudData.deletedStudents
           );
+          const mergedDeletedSchedules = mergeDeletedMaps(
+            prev.deletedSchedules,
+            cloudData.deletedSchedules
+          );
 
           const mergedMessages = mergeById(
             prev.messages,
@@ -931,6 +993,14 @@ export default function App() {
             mergedDeletedStudents
           );
 
+          const mergedSchedules = dedupeAndSortSchedules(
+            mergeWithTombstones(
+              prev.schedules,
+              cloudData.schedules,
+              mergedDeletedSchedules
+            )
+          );
+
           const hasNewMsg = mergedMessages.some((m) => !prevMsgIds.has(m.id));
           if (silent && hasNewMsg) {
             showToast("وصلت رسالة جديدة في الشات", "info");
@@ -942,7 +1012,7 @@ export default function App() {
             sessions: mergeById(prev.sessions, cloudData.sessions),
             records: mergeById(prev.records, cloudData.records),
             notifications: mergeById(prev.notifications, cloudData.notifications),
-            schedules: mergeById(prev.schedules, cloudData.schedules),
+            schedules: mergedSchedules,
             messages: mergedMessages,
             monthlyArchives: mergeById(
               prev.monthlyArchives,
@@ -952,6 +1022,7 @@ export default function App() {
             deletedTargets: mergedDeletedTargets,
             deletedTeachers: mergedDeletedTeachers,
             deletedStudents: mergedDeletedStudents,
+            deletedSchedules: mergedDeletedSchedules,
           };
         });
       }
@@ -1742,6 +1813,7 @@ export default function App() {
       "";
 
     const rangeLabel = `من ${fromHour}:${fromMinute} ${fromPeriod} إلى ${toHour}:${toMinute} ${toPeriod}`;
+    const nowIso = new Date().toISOString();
 
     const newItem = {
       id: `sch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1760,13 +1832,21 @@ export default function App() {
       studentName: std?.name || "حلقة عامة",
       lesson: scheduleLesson.trim(),
       zoomUrl: zoomToUse,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
-    setState((prev) => ({
-      ...prev,
-      schedules: [...prev.schedules, newItem],
-    }));
+    setState((prev) => {
+      const nextDeleted = { ...(prev.deletedSchedules || {}) };
+      delete nextDeleted[newItem.id];
+      const next = {
+        ...prev,
+        schedules: dedupeAndSortSchedules([...prev.schedules, newItem]),
+        deletedSchedules: nextDeleted,
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
     setScheduleLesson("");
     showToast(
       `تم إضافة الموعد (${rangeLabel} بتوقيت مصر) لجدول المعلم ${tch?.name || ""}`,
@@ -1775,10 +1855,19 @@ export default function App() {
   };
 
   const handleAdminDeleteScheduleLesson = (id) => {
-    setState((prev) => ({
-      ...prev,
-      schedules: prev.schedules.filter((item) => item.id !== id),
-    }));
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const next = {
+        ...prev,
+        schedules: prev.schedules.filter((item) => item.id !== id),
+        deletedSchedules: {
+          ...(prev.deletedSchedules || {}),
+          [id]: nowIso,
+        },
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
     showToast("تم حذف الموعد من الجدول", "info");
   };
 
@@ -1988,10 +2077,12 @@ export default function App() {
   }, [state.students, state.teachers, adminSearch]);
 
   const adminFilteredSchedules = useMemo(() => {
-    if (!adminScheduleFilterTeacherId) return state.schedules;
-    return state.schedules.filter(
-      (item) => item.teacherId === adminScheduleFilterTeacherId
-    );
+    const list = !adminScheduleFilterTeacherId
+      ? state.schedules
+      : state.schedules.filter(
+          (item) => item.teacherId === adminScheduleFilterTeacherId
+        );
+    return dedupeAndSortSchedules(list);
   }, [state.schedules, adminScheduleFilterTeacherId]);
 
   const adminFilteredRecords = useMemo(() => {
@@ -2451,11 +2542,13 @@ export default function App() {
                   <StudentScheduleView
                     student={loggedInStudent}
                     teacher={getTeacherById(loggedInStudent.teacherId)}
-                    schedules={state.schedules.filter(
-                      (item) =>
-                        item.studentId === loggedInStudent.id ||
-                        (!item.studentId &&
-                          item.teacherId === loggedInStudent.teacherId)
+                    schedules={dedupeAndSortSchedules(
+                      state.schedules.filter(
+                        (item) =>
+                          item.studentId === loggedInStudent.id ||
+                          (!item.studentId &&
+                            item.teacherId === loggedInStudent.teacherId)
+                      )
                     )}
                     todayArabicName={todayArabicName}
                     onStartZoom={(url) =>
@@ -2712,11 +2805,13 @@ export default function App() {
                         key={child.id}
                         student={child}
                         teacher={getTeacherById(child.teacherId)}
-                        schedules={state.schedules.filter(
-                          (item) =>
-                            item.studentId === child.id ||
-                            (!item.studentId &&
-                              item.teacherId === child.teacherId)
+                        schedules={dedupeAndSortSchedules(
+                          state.schedules.filter(
+                            (item) =>
+                              item.studentId === child.id ||
+                              (!item.studentId &&
+                                item.teacherId === child.teacherId)
+                          )
                         )}
                         todayArabicName={todayArabicName}
                         showMeetingButtons={false}
@@ -2940,7 +3035,7 @@ export default function App() {
                           الجدول الأسبوعي للمعلم (بتوقيت مصر)
                         </h3>
                         <p className="text-xs text-stone-500 mt-0.5">
-                          منظم حسب أيام الأسبوع • اليوم المميز: {todayArabicName}
+                          مرتب حسب مواعيد الحصص • اليوم المميز: {todayArabicName}
                         </p>
                       </div>
                       <span className="inline-flex items-center rounded-full bg-[#12463a]/10 text-[#12463a] px-3 py-1 text-xs font-bold shrink-0">
@@ -2950,10 +3045,12 @@ export default function App() {
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {DAYS_OF_WEEK.map((dayName) => {
-                        const dayLessons = state.schedules.filter(
-                          (item) =>
-                            item.teacherId === loggedInTeacher.id &&
-                            item.day === dayName
+                        const dayLessons = dedupeAndSortSchedules(
+                          state.schedules.filter(
+                            (item) =>
+                              item.teacherId === loggedInTeacher.id &&
+                              item.day === dayName
+                          )
                         );
                         const isToday = dayName === todayArabicName;
                         return (
@@ -3002,7 +3099,9 @@ export default function App() {
                                     >
                                       <div className="flex items-center justify-between gap-2">
                                         <span className="text-sm font-extrabold text-stone-900">
-                                          {item.studentName || "حلقة عامة"}
+                                          {stdObj?.name ||
+                                            item.studentName ||
+                                            "حلقة عامة"}
                                         </span>
                                         <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-[11px] font-bold text-[#12463a]">
                                           <Clock className="w-3 h-3 text-amber-600" />
@@ -4718,7 +4817,7 @@ function StudentScheduleView({
   const studentTz = student?.timezone || EGYPT_TIMEZONE;
 
   const convertedItems = useMemo(() => {
-    return schedules.map((item) => {
+    return dedupeAndSortSchedules(schedules).map((item) => {
       const converted = convertEgyptScheduleToStudentZone(item, studentTz);
       return {
         ...item,
