@@ -1790,6 +1790,7 @@ export default function App() {
     meetingUrl,
     platformName = "زوم",
   }) => {
+    if (actorRole === "parent") return;
     const cleanUrl = (meetingUrl || "").trim();
     if (!cleanUrl) {
       showToast(
@@ -2712,24 +2713,7 @@ export default function App() {
                               item.teacherId === child.teacherId)
                         )}
                         todayArabicName={todayArabicName}
-                        onStartZoom={(url) =>
-                          startMeetingSession({
-                            actorRole: "parent",
-                            teacherId: child.teacherId,
-                            studentId: child.id,
-                            meetingUrl: url || getStudentZoomLink(child),
-                            platformName: "Zoom",
-                          })
-                        }
-                        onStartMeet={(url) =>
-                          startMeetingSession({
-                            actorRole: "parent",
-                            teacherId: child.teacherId,
-                            studentId: child.id,
-                            meetingUrl: url || getStudentMeetLink(child),
-                            platformName: "Google Meet",
-                          })
-                        }
+                        showMeetingButtons={false}
                       />
                     ))}
                   </div>
@@ -4723,6 +4707,7 @@ function StudentScheduleView({
   todayArabicName,
   onStartZoom,
   onStartMeet,
+  showMeetingButtons = true,
 }) {
   const studentTz = student?.timezone || EGYPT_TIMEZONE;
 
@@ -4813,28 +4798,30 @@ function StudentScheduleView({
                         <div className="text-xs text-stone-600">
                           المعلم: {teacher?.name || item.teacherName || "معلم"}
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          {zLink && (
-                            <button
-                              type="button"
-                              onClick={() => onStartZoom(zLink)}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3 py-1.5 text-xs font-bold transition"
-                            >
-                              <Video className="w-3.5 h-3.5" />
-                              <span>Zoom</span>
-                            </button>
-                          )}
-                          {mLink && (
-                            <button
-                              type="button"
-                              onClick={() => onStartMeet(mLink)}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-3 py-1.5 text-xs font-bold transition"
-                            >
-                              <Video className="w-3.5 h-3.5" />
-                              <span>Meet</span>
-                            </button>
-                          )}
-                        </div>
+                        {showMeetingButtons && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            {zLink && onStartZoom && (
+                              <button
+                                type="button"
+                                onClick={() => onStartZoom(zLink)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3 py-1.5 text-xs font-bold transition"
+                              >
+                                <Video className="w-3.5 h-3.5" />
+                                <span>Zoom</span>
+                              </button>
+                            )}
+                            {mLink && onStartMeet && (
+                              <button
+                                type="button"
+                                onClick={() => onStartMeet(mLink)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-3 py-1.5 text-xs font-bold transition"
+                              >
+                                <Video className="w-3.5 h-3.5" />
+                                <span>Meet</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
