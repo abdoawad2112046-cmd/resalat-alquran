@@ -33,6 +33,8 @@ import {
   Send,
   Archive,
   Target,
+  Globe,
+  Star,
 } from "lucide-react";
 
 const SUPABASE_URL = "https://lemwhzaewqrlzlhnamxc.supabase.co";
@@ -43,6 +45,26 @@ const ADMIN_PASSCODE = "Risaltelquran###21112007";
 const LOCAL_STORAGE_KEY = "resalat_alquran_platform_state_v5";
 const CENTER_LOGO_URL =
   "https://raw.githubusercontent.com/abdoawad2112046-cmd/resalat-alquran/main/IMG-20261231-WA0000.jpg";
+
+const EGYPT_TIMEZONE = "Africa/Cairo";
+
+const TIMEZONE_OPTIONS = [
+  { value: "Africa/Cairo", label: "مصر (توقيت القاهرة - الأساس)" },
+  { value: "Asia/Qatar", label: "قطر (الدوحة)" },
+  { value: "Asia/Riyadh", label: "السعودية (الرياض)" },
+  { value: "Asia/Dubai", label: "الإمارات (دبي)" },
+  { value: "Asia/Kuwait", label: "الكويت" },
+  { value: "Asia/Bahrain", label: "البحرين" },
+  { value: "Asia/Muscat", label: "عُمان" },
+  { value: "Asia/Amman", label: "الأردن" },
+  { value: "Asia/Beirut", label: "لبنان" },
+  { value: "Europe/London", label: "بريطانيا (لندن)" },
+  { value: "America/New_York", label: "أمريكا (نيويورك)" },
+  { value: "America/Chicago", label: "أمريكا (شيكاغو)" },
+  { value: "America/Los_Angeles", label: "أمريكا (لوس أنجلوس)" },
+];
+
+const EVALUATION_OPTIONS = ["ضعيف", "جيد", "جيد جداً", "ممتاز"];
 
 const DAYS_OF_WEEK = [
   "السبت",
@@ -114,6 +136,163 @@ function isLiveMeetingRecord(record) {
     topic.includes("حصة مباشرة عبر meet") ||
     topic.includes("live_session")
   );
+}
+
+function getTimezoneLabel(tz) {
+  const found = TIMEZONE_OPTIONS.find((o) => o.value === tz);
+  return found ? found.label : tz || "مصر (توقيت القاهرة)";
+}
+
+function to24Hour(hour12, minuteStr, period) {
+  let h = Number(hour12) % 12;
+  if (period === "م") h += 12;
+  const m = Number(minuteStr || "0");
+  return { hour24: h, minute: m };
+}
+
+function getTimezoneOffsetMinutes(timeZone, dateObj) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).formatToParts(dateObj);
+
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== "literal") map[p.type] = Number(p.value);
+    }
+    const hour = map.hour === 24 ? 0 : map.hour;
+    const asUtc = Date.UTC(
+      map.year,
+      map.month - 1,
+      map.day,
+      hour,
+      map.minute,
+      map.second || 0
+    );
+    return (asUtc - dateObj.getTime()) / 60000;
+  } catch {
+    return 0;
+  }
+}
+
+function dayNameToWeekdayIndex(dayName) {
+  // JS getDay(): 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
+  const map = {
+    الأحد: 0,
+    الإثنين: 1,
+    الثلاثاء: 2,
+    الأربعاء: 3,
+    الخميس: 4,
+    الجمعة: 5,
+    السبت: 6,
+  };
+  return map[dayName] ?? 6;
+}
+
+function weekdayIndexToDayName(idx) {
+  const map = {
+    0: "الأحد",
+    1: "الإثنين",
+    2: "الثلاثاء",
+    3: "الأربعاء",
+    4: "الخميس",
+    5: "الجمعة",
+    6: "السبت",
+  };
+  return map[idx] ?? "السبت";
+}
+
+function formatDateInZone(dateObj, timeZone) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      weekday: "short",
+      hour12: true,
+    }).formatToParts(dateObj);
+
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== "literal") map[p.type] = p.value;
+    }
+
+    const weekdayMap = {
+      Sun: 0,
+      Mon: 1,
+      Tue: 2,
+      Wed: 3,
+      Thu: 4,
+      Fri: 5,
+      Sat: 6,
+    };
+    const wdIdx = weekdayMap[map.weekday] ?? dateObj.getDay();
+    const dayAr = weekdayIndexToDayName(wdIdx);
+    const periodAr =
+      String(map.dayPeriod || "").toLowerCase().includes("p") ? "م" : "ص";
+    const hour12 = String(map.hour || "12").padStart(2, "0");
+    const minute = String(map.minute || "00").padStart(2, "0");
+
+    return {
+      dayAr,
+      timeFormatted: `${hour12}:${minute} ${periodAr}`,
+    };
+  } catch {
+    return { dayAr: "السبت", timeFormatted: "12:00 م" };
+  }
+}
+
+// تحويل موعد الجدول (المضاف بتوقيت مصر) إلى توقيت منطقة الطالب
+function convertEgyptScheduleToStudentZone(item, studentTimezone) {
+  const targetTz = studentTimezone || EGYPT_TIMEZONE;
+  const fromEgypt = to24Hour(
+    item?.fromHour || "12",
+    item?.fromMinute || "00",
+    item?.fromPeriod || "م"
+  );
+  const toEgypt = to24Hour(
+    item?.toHour || "12",
+    item?.toMinute || "30",
+    item?.toPeriod || "م"
+  );
+
+  // نستخدم تاريخ مرجعي ثابت (أسبوع يبدأ من السبت 2027-01-02)
+  const baseIdx = dayNameToWeekdayIndex(item?.day || "السبت");
+  const offsetFromSat = (baseIdx + 1) % 7; // السبت=0, الأحد=1 ... الجمعة=6
+  const refDay = 2 + offsetFromSat;
+
+  const makeInstantFromEgypt = (h24, min) => {
+    const naiveUtc = Date.UTC(2027, 0, refDay, h24, min, 0);
+    const egyptOffset = getTimezoneOffsetMinutes(
+      EGYPT_TIMEZONE,
+      new Date(naiveUtc)
+    );
+    return new Date(naiveUtc - egyptOffset * 60000);
+  };
+
+  const startInstant = makeInstantFromEgypt(fromEgypt.hour24, fromEgypt.minute);
+  let endInstant = makeInstantFromEgypt(toEgypt.hour24, toEgypt.minute);
+  if (endInstant.getTime() <= startInstant.getTime()) {
+    endInstant = new Date(endInstant.getTime() + 24 * 60 * 60 * 1000);
+  }
+
+  const startTarget = formatDateInZone(startInstant, targetTz);
+  const endTarget = formatDateInZone(endInstant, targetTz);
+
+  return {
+    day: startTarget.dayAr,
+    rangeText: `من ${startTarget.timeFormatted} إلى ${endTarget.timeFormatted}`,
+  };
 }
 
 const INITIAL_STATE = {
@@ -218,7 +397,7 @@ function normalizeState(raw) {
 
 function getMonthKeyFromDate(dateInput) {
   const d = new Date(dateInput || Date.now());
-  if (Number.isNaN(d.getTime())) return "2026-12";
+  if (Number.isNaN(d.getTime())) return "2027-01";
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   return `${y}-${m}`;
@@ -495,6 +674,7 @@ export default function App() {
 
   const [studentCodeInput, setStudentCodeInput] = useState("");
   const [loggedInStudentId, setLoggedInStudentId] = useState(null);
+  const [studentTab, setStudentTab] = useState("overview");
 
   const [parentCodeInput, setParentCodeInput] = useState("");
   const [loggedInParentStudentId, setLoggedInParentStudentId] = useState(null);
@@ -528,6 +708,7 @@ export default function App() {
   // Admin form states - Student
   const [studentName, setStudentName] = useState("");
   const [studentAge, setStudentAge] = useState("");
+  const [studentTimezone, setStudentTimezone] = useState(EGYPT_TIMEZONE);
   const [studentTeacherId, setStudentTeacherId] = useState("");
   const [studentZoom, setStudentZoom] = useState("");
   const [studentZoomCustom, setStudentZoomCustom] = useState(false);
@@ -540,6 +721,7 @@ export default function App() {
   const [editingRecordId, setEditingRecordId] = useState(null);
   const [recEditDurationMins, setRecEditDurationMins] = useState(30);
   const [recEditAttendance, setRecEditAttendance] = useState("present");
+  const [recEditEvaluation, setRecEditEvaluation] = useState("ممتاز");
   const [recEditTopic, setRecEditTopic] = useState("");
   const [recEditHomework, setRecEditHomework] = useState("");
   const [recEditNotes, setRecEditNotes] = useState("");
@@ -567,10 +749,10 @@ export default function App() {
     };
     return map[jsDay] || "السبت";
   });
-  const [fromHour, setFromHour] = useState("05");
+  const [fromHour, setFromHour] = useState("08");
   const [fromMinute, setFromMinute] = useState("00");
   const [fromPeriod, setFromPeriod] = useState("م");
-  const [toHour, setToHour] = useState("05");
+  const [toHour, setToHour] = useState("08");
   const [toMinute, setToMinute] = useState("30");
   const [toPeriod, setToPeriod] = useState("م");
   const [scheduleStudentId, setScheduleStudentId] = useState("");
@@ -587,6 +769,7 @@ export default function App() {
   const [sessionTopic, setSessionTopic] = useState("");
   const [sessionHomework, setSessionHomework] = useState("");
   const [sessionAttendance, setSessionAttendance] = useState("present");
+  const [sessionEvaluation, setSessionEvaluation] = useState("ممتاز");
   const [sessionNotes, setSessionNotes] = useState("");
 
   // Active live session tracker (opening link only, no hours calculation)
@@ -979,7 +1162,6 @@ export default function App() {
     return tch?.meetUrl?.trim() || "";
   };
 
-  // حساب الساعات يعتمد حصراً على التقارير اليدوية (ويستبعد أي سجل قديم جاي من Zoom/Meet)
   const getTeacherMinutesForMonth = (
     teacherId,
     monthKey = currentMonthKey
@@ -1229,6 +1411,7 @@ export default function App() {
   const resetStudentForm = () => {
     setStudentName("");
     setStudentAge("");
+    setStudentTimezone(EGYPT_TIMEZONE);
     setStudentTeacherId("");
     setStudentZoom("");
     setStudentZoomCustom(false);
@@ -1247,6 +1430,7 @@ export default function App() {
     const assignedTeacher = getTeacherById(studentTeacherId);
     const resolvedZoom =
       studentZoom.trim() || assignedTeacher?.zoomUrl?.trim() || "";
+    const resolvedTz = studentTimezone || EGYPT_TIMEZONE;
     const nowIso = new Date().toISOString();
 
     if (editingStudentId) {
@@ -1258,6 +1442,7 @@ export default function App() {
                 ...s,
                 name: studentName.trim(),
                 age: studentAge.trim(),
+                timezone: resolvedTz,
                 code: editingStudentCode.trim().toUpperCase() || s.code,
                 parentCode:
                   editingParentCode.trim().toUpperCase() || s.parentCode,
@@ -1276,7 +1461,7 @@ export default function App() {
             : r
         ),
       }));
-      showToast("تم تحديث كافة بيانات الطالب وسجلاته بنجاح", "success");
+      showToast("تم تحديث كافة بيانات الطالب ومنطقته الزمنية بنجاح", "success");
       resetStudentForm();
       return;
     }
@@ -1287,6 +1472,7 @@ export default function App() {
       parentCode: generateCode("PRT"),
       name: studentName.trim(),
       age: studentAge.trim(),
+      timezone: resolvedTz,
       teacherId: studentTeacherId,
       zoomUrl: resolvedZoom,
       hasCustomZoom:
@@ -1323,6 +1509,7 @@ export default function App() {
     setEditingStudentId(std.id);
     setStudentName(std.name || "");
     setStudentAge(std.age || "");
+    setStudentTimezone(std.timezone || EGYPT_TIMEZONE);
     setEditingStudentCode(std.code || "");
     setEditingParentCode(std.parentCode || "");
     setStudentTeacherId(std.teacherId || "");
@@ -1364,6 +1551,7 @@ export default function App() {
       : 30;
     setRecEditDurationMins(closestOption);
     setRecEditAttendance(rec.attendance || "present");
+    setRecEditEvaluation(rec.evaluation || "ممتاز");
     setRecEditTopic(rec.topic || "");
     setRecEditHomework(rec.homework || "");
     setRecEditNotes(rec.notes || "");
@@ -1385,6 +1573,7 @@ export default function App() {
               ...r,
               durationMins: countedMins,
               attendance: recEditAttendance,
+              evaluation: recEditEvaluation || "ممتاز",
               topic: recEditTopic.trim() || "حصة متابعة",
               homework: recEditHomework.trim(),
               notes: recEditNotes.trim(),
@@ -1393,7 +1582,7 @@ export default function App() {
       ),
     }));
     setEditingRecordId(null);
-    showToast("تم تعديل السجل وتحديث عدد الساعات بنجاح", "success");
+    showToast("تم تعديل السجل وتقييم الطالب بنجاح", "success");
   };
 
   const handleDeleteRecord = (recordId) => {
@@ -1430,6 +1619,7 @@ export default function App() {
     const found = state.students.find((s) => s.code.toUpperCase() === code);
     if (found) {
       setLoggedInStudentId(found.id);
+      setStudentTab("overview");
       setAuthError("");
       showToast(`أهلاً بك يا ${found.name}`, "success");
     } else {
@@ -1453,7 +1643,7 @@ export default function App() {
     }
   };
 
-  // Admin schedule CRUD
+  // Admin schedule CRUD (يُضاف بتوقيت مصر)
   const handleAdminAddScheduleLesson = (e) => {
     e.preventDefault();
     const targetTeacherId = adminScheduleTeacherId || state.teachers[0]?.id || "";
@@ -1480,6 +1670,7 @@ export default function App() {
       id: `sch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       teacherId: targetTeacherId,
       teacherName: tch?.name || "معلم",
+      timezone: EGYPT_TIMEZONE,
       day: scheduleDay,
       fromHour,
       fromMinute,
@@ -1501,7 +1692,7 @@ export default function App() {
     }));
     setScheduleLesson("");
     showToast(
-      `تم إضافة الموعد (${rangeLabel}) لجدول المعلم ${tch?.name || ""}`,
+      `تم إضافة الموعد (${rangeLabel} بتوقيت مصر) لجدول المعلم ${tch?.name || ""}`,
       "success"
     );
   };
@@ -1514,7 +1705,7 @@ export default function App() {
     showToast("تم حذف الموعد من الجدول", "info");
   };
 
-  // Zoom / Meet session (فتح فقط بدون أي احتساب للدقائق أو إضافة للسجلات)
+  // Zoom / Meet session (فتح فقط بدون أي احتساب للدقائق)
   const startMeetingSession = ({
     actorRole,
     teacherId,
@@ -1615,6 +1806,7 @@ export default function App() {
         : new Date().toISOString(),
       durationMins: countedMins,
       attendance: sessionAttendance,
+      evaluation: sessionEvaluation || "ممتاز",
       topic: sessionTopic.trim() || "متابعة حفظ ومراجعة",
       homework: sessionHomework.trim(),
       notes: sessionNotes.trim(),
@@ -1629,7 +1821,7 @@ export default function App() {
     setSessionTopic("");
     setSessionHomework("");
     setSessionNotes("");
-    showToast(`تم حفظ تقرير الحصة وحضور الطالب (${std.name})`, "success");
+    showToast(`تم حفظ تقرير الحصة وتقييم الطالب (${std.name})`, "success");
   };
 
   const buildStudentReportText = (student) => {
@@ -1658,6 +1850,7 @@ export default function App() {
       latest
         ? `• آخر حصة: ${latest.topic || "متابعة"} (${formatDateTimeDisplay(latest.date)})`
         : "",
+      latest?.evaluation ? `• تقييم الطالب: ${latest.evaluation}` : "",
       latest?.homework ? `• الواجب المطلوب: ${latest.homework}` : "",
       latest?.notes ? `• ملاحظات المعلم: ${latest.notes}` : "",
     ]
@@ -1953,7 +2146,7 @@ export default function App() {
                       دخول الطالب بالكود
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل الكود الخاص بك لعرض حصصك، روابط الدخول، وواجباتك.
+                      أدخل الكود الخاص بك لعرض حصصك، جدولك، وواجباتك.
                     </p>
                   </div>
                 </div>
@@ -1988,46 +2181,121 @@ export default function App() {
                 </form>
               </div>
             ) : (
-              <StudentPortalView
-                student={loggedInStudent}
-                teacher={getTeacherById(loggedInStudent.teacherId)}
-                zoomUrl={getStudentZoomLink(loggedInStudent)}
-                meetUrl={getStudentMeetLink(loggedInStudent)}
-                records={state.records.filter(
-                  (r) =>
-                    r.studentId === loggedInStudent.id &&
-                    !isLiveMeetingRecord(r)
+              <div className="space-y-6">
+                <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setStudentTab("overview")}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                        studentTab === "overview"
+                          ? "bg-[#12463a] text-white"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
+                      }`}
+                    >
+                      <FileText className="w-4 h-4" />
+                      <span>المتابعة والتقارير</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStudentTab("schedule")}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                        studentTab === "schedule"
+                          ? "bg-[#12463a] text-white"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
+                      }`}
+                    >
+                      <Calendar className="w-4 h-4" />
+                      <span>الجدول</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoggedInStudentId(null);
+                      setStudentCodeInput("");
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 px-3.5 py-2 text-xs font-bold transition"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>خروج</span>
+                  </button>
+                </div>
+
+                {studentTab === "schedule" ? (
+                  <StudentScheduleView
+                    student={loggedInStudent}
+                    teacher={getTeacherById(loggedInStudent.teacherId)}
+                    schedules={state.schedules.filter(
+                      (item) =>
+                        item.studentId === loggedInStudent.id ||
+                        (!item.studentId &&
+                          item.teacherId === loggedInStudent.teacherId)
+                    )}
+                    todayArabicName={todayArabicName}
+                    onStartZoom={(url) =>
+                      startMeetingSession({
+                        actorRole: "student",
+                        teacherId: loggedInStudent.teacherId,
+                        studentId: loggedInStudent.id,
+                        meetingUrl: url || getStudentZoomLink(loggedInStudent),
+                        platformName: "Zoom",
+                      })
+                    }
+                    onStartMeet={(url) =>
+                      startMeetingSession({
+                        actorRole: "student",
+                        teacherId: loggedInStudent.teacherId,
+                        studentId: loggedInStudent.id,
+                        meetingUrl: url || getStudentMeetLink(loggedInStudent),
+                        platformName: "Google Meet",
+                      })
+                    }
+                  />
+                ) : (
+                  <StudentPortalView
+                    student={loggedInStudent}
+                    teacher={getTeacherById(loggedInStudent.teacherId)}
+                    zoomUrl={getStudentZoomLink(loggedInStudent)}
+                    meetUrl={getStudentMeetLink(loggedInStudent)}
+                    records={state.records.filter(
+                      (r) =>
+                        r.studentId === loggedInStudent.id &&
+                        !isLiveMeetingRecord(r)
+                    )}
+                    sessions={state.sessions.filter(
+                      (s) => s.studentId === loggedInStudent.id
+                    )}
+                    targets={state.monthlyTargets.filter(
+                      (t) => t.studentId === loggedInStudent.id
+                    )}
+                    onStartZoom={() =>
+                      startMeetingSession({
+                        actorRole: "student",
+                        teacherId: loggedInStudent.teacherId,
+                        studentId: loggedInStudent.id,
+                        meetingUrl: getStudentZoomLink(loggedInStudent),
+                        platformName: "Zoom",
+                      })
+                    }
+                    onStartMeet={() =>
+                      startMeetingSession({
+                        actorRole: "student",
+                        teacherId: loggedInStudent.teacherId,
+                        studentId: loggedInStudent.id,
+                        meetingUrl: getStudentMeetLink(loggedInStudent),
+                        platformName: "Google Meet",
+                      })
+                    }
+                    onShareReport={() => handleShareReport(loggedInStudent)}
+                    onLogout={() => {
+                      setLoggedInStudentId(null);
+                      setStudentCodeInput("");
+                    }}
+                  />
                 )}
-                sessions={state.sessions.filter(
-                  (s) => s.studentId === loggedInStudent.id
-                )}
-                targets={state.monthlyTargets.filter(
-                  (t) => t.studentId === loggedInStudent.id
-                )}
-                onStartZoom={() =>
-                  startMeetingSession({
-                    actorRole: "student",
-                    teacherId: loggedInStudent.teacherId,
-                    studentId: loggedInStudent.id,
-                    meetingUrl: getStudentZoomLink(loggedInStudent),
-                    platformName: "Zoom",
-                  })
-                }
-                onStartMeet={() =>
-                  startMeetingSession({
-                    actorRole: "student",
-                    teacherId: loggedInStudent.teacherId,
-                    studentId: loggedInStudent.id,
-                    meetingUrl: getStudentMeetLink(loggedInStudent),
-                    platformName: "Google Meet",
-                  })
-                }
-                onShareReport={() => handleShareReport(loggedInStudent)}
-                onLogout={() => {
-                  setLoggedInStudentId(null);
-                  setStudentCodeInput("");
-                }}
-              />
+              </div>
             )}
           </section>
         )}
@@ -2046,7 +2314,7 @@ export default function App() {
                       متابعة ولي الأمر (تقارير الطالب)
                     </h2>
                     <p className="text-xs text-stone-500">
-                      أدخل كود ولي الأمر للاطلاع على تقارير الطالب والتواصل مع الإدارة.
+                      أدخل كود ولي الأمر للاطلاع على تقارير الطالب، جدوله، والتواصل مع الإدارة.
                     </p>
                   </div>
                 </div>
@@ -2083,7 +2351,7 @@ export default function App() {
             ) : (
               <div className="space-y-6">
                 <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setParentTab("reports")}
@@ -2095,6 +2363,18 @@ export default function App() {
                     >
                       <FileText className="w-4 h-4" />
                       <span>تقارير الطالب</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setParentTab("schedule")}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                        parentTab === "schedule"
+                          ? "bg-[#12463a] text-white"
+                          : "bg-stone-100 text-stone-700 hover:bg-stone-200"
+                      }`}
+                    >
+                      <Calendar className="w-4 h-4" />
+                      <span>الجدول</span>
                     </button>
                     <button
                       type="button"
@@ -2148,6 +2428,38 @@ export default function App() {
                       });
                       setParentChatInput("");
                     }}
+                  />
+                ) : parentTab === "schedule" ? (
+                  <StudentScheduleView
+                    student={loggedInParentStudent}
+                    teacher={getTeacherById(loggedInParentStudent.teacherId)}
+                    schedules={state.schedules.filter(
+                      (item) =>
+                        item.studentId === loggedInParentStudent.id ||
+                        (!item.studentId &&
+                          item.teacherId === loggedInParentStudent.teacherId)
+                    )}
+                    todayArabicName={todayArabicName}
+                    onStartZoom={(url) =>
+                      startMeetingSession({
+                        actorRole: "parent",
+                        teacherId: loggedInParentStudent.teacherId,
+                        studentId: loggedInParentStudent.id,
+                        meetingUrl:
+                          url || getStudentZoomLink(loggedInParentStudent),
+                        platformName: "Zoom",
+                      })
+                    }
+                    onStartMeet={(url) =>
+                      startMeetingSession({
+                        actorRole: "parent",
+                        teacherId: loggedInParentStudent.teacherId,
+                        studentId: loggedInParentStudent.id,
+                        meetingUrl:
+                          url || getStudentMeetLink(loggedInParentStudent),
+                        platformName: "Google Meet",
+                      })
+                    }
                   />
                 ) : (
                   <ParentReportsView
@@ -2323,7 +2635,7 @@ export default function App() {
                       }`}
                     >
                       <Calendar className="w-4 h-4" />
-                      <span>الجدول</span>
+                      <span>الجدول (توقيت مصر)</span>
                     </button>
                   </div>
 
@@ -2360,7 +2672,7 @@ export default function App() {
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <div>
                         <h3 className="text-base font-extrabold text-stone-900">
-                          الجدول الأسبوعي للمعلم
+                          الجدول الأسبوعي للمعلم (بتوقيت مصر)
                         </h3>
                         <p className="text-xs text-stone-500 mt-0.5">
                           منظم حسب أيام الأسبوع • اليوم المميز: {todayArabicName}
@@ -2520,11 +2832,9 @@ export default function App() {
                                     <span className="font-bold text-stone-900">
                                       {std.name}
                                     </span>
-                                    {std.age && (
-                                      <span className="text-xs text-stone-500 bg-white border border-stone-200 rounded-lg px-2.5 py-0.5">
-                                        {std.age}
-                                      </span>
-                                    )}
+                                    <span className="text-[11px] text-stone-600 bg-white border border-stone-200 rounded-lg px-2.5 py-0.5">
+                                      {getTimezoneLabel(std.timezone)}
+                                    </span>
                                   </div>
                                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-200/70">
                                     <button
@@ -2635,7 +2945,7 @@ export default function App() {
                       >
                         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
                           <FileText className="w-5 h-5 text-[#12463a]" />
-                          <span>تسجيل حضور، مدة، وواجب الطالب</span>
+                          <span>تسجيل حضور، تقييم، مدة، وواجب الطالب</span>
                         </h3>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2691,7 +3001,26 @@ export default function App() {
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              تقييم الطالب
+                            </label>
+                            <select
+                              value={sessionEvaluation}
+                              onChange={(e) =>
+                                setSessionEvaluation(e.target.value)
+                              }
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm font-bold text-[#12463a]"
+                            >
+                              {EVALUATION_OPTIONS.map((ev) => (
+                                <option key={ev} value={ev}>
+                                  {ev}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
                           <div>
                             <label className="block text-xs font-bold text-stone-700 mb-1">
                               مدة الحصة
@@ -3074,6 +3403,48 @@ export default function App() {
                           </div>
                         </div>
 
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              منطقة / دولة الطالب (التوقيت المحلي)
+                            </label>
+                            <select
+                              value={studentTimezone}
+                              onChange={(e) =>
+                                setStudentTimezone(e.target.value)
+                              }
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm font-bold text-[#12463a]"
+                            >
+                              {TIMEZONE_OPTIONS.map((tz) => (
+                                <option key={tz.value} value={tz.value}>
+                                  {tz.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-bold text-stone-700 mb-1">
+                              المعلم المسؤول
+                            </label>
+                            <select
+                              value={studentTeacherId}
+                              onChange={(e) => {
+                                setStudentTeacherId(e.target.value);
+                                setStudentZoomCustom(false);
+                              }}
+                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
+                            >
+                              <option value="">اختر المعلم</option>
+                              {state.teachers.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name} ({t.code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
                         {editingStudentId && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
@@ -3104,27 +3475,6 @@ export default function App() {
                             </div>
                           </div>
                         )}
-
-                        <div>
-                          <label className="block text-xs font-bold text-stone-700 mb-1">
-                            المعلم المسؤول
-                          </label>
-                          <select
-                            value={studentTeacherId}
-                            onChange={(e) => {
-                              setStudentTeacherId(e.target.value);
-                              setStudentZoomCustom(false);
-                            }}
-                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
-                          >
-                            <option value="">اختر المعلم</option>
-                            {state.teachers.map((t) => (
-                              <option key={t.id} value={t.id}>
-                                {t.name} ({t.code})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
 
                         <div>
                           <div className="flex items-center justify-between mb-1">
@@ -3331,10 +3681,14 @@ export default function App() {
                     {/* Admin Schedule Control Panel */}
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-5">
                       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-stone-100 pb-3">
-                        <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
-                          <Calendar className="w-5 h-5 text-[#12463a]" />
-                          <span>إدارة جداول المعلمين (تحكم كامل للإدارة فقط)</span>
-                        </h3>
+                        <div>
+                          <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
+                            <Calendar className="w-5 h-5 text-[#12463a]" />
+                            <span>
+                              إدارة جداول المعلمين (تُضاف بتوقيت مصر وتُحوّل تلقائياً لتوقيت الطالب)
+                            </span>
+                          </h3>
+                        </div>
                       </div>
 
                       <form
@@ -3365,7 +3719,7 @@ export default function App() {
 
                           <div>
                             <label className="block text-xs font-bold text-stone-700 mb-1">
-                              اليوم
+                              اليوم (توقيت مصر)
                             </label>
                             <select
                               value={scheduleDay}
@@ -3400,7 +3754,7 @@ export default function App() {
                                 )
                                 .map((s) => (
                                   <option key={s.id} value={s.id}>
-                                    {s.name} ({s.code})
+                                    {s.name} ({getTimezoneLabel(s.timezone)})
                                   </option>
                                 ))}
                             </select>
@@ -3410,7 +3764,7 @@ export default function App() {
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
                             <label className="block text-xs font-extrabold text-[#12463a]">
-                              من الساعة (12 ساعة)
+                              من الساعة (توقيت مصر - 12 ساعة)
                             </label>
                             <div className="grid grid-cols-3 gap-2">
                               <select
@@ -3448,7 +3802,7 @@ export default function App() {
 
                           <div className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2">
                             <label className="block text-xs font-extrabold text-amber-900">
-                              إلى الساعة (12 ساعة)
+                              إلى الساعة (توقيت مصر - 12 ساعة)
                             </label>
                             <div className="grid grid-cols-3 gap-2">
                               <select
@@ -3570,6 +3924,13 @@ export default function App() {
                             ) : (
                               adminFilteredSchedules.map((item) => {
                                 const tch = getTeacherById(item.teacherId);
+                                const std = getStudentById(item.studentId);
+                                const converted = std
+                                  ? convertEgyptScheduleToStudentZone(
+                                      item,
+                                      std.timezone
+                                    )
+                                  : null;
                                 return (
                                   <div
                                     key={item.id}
@@ -3582,8 +3943,17 @@ export default function App() {
                                         </span>
                                         <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-amber-950">
                                           <Clock className="w-3 h-3 text-amber-600" />
-                                          {format12hRange(item)}
+                                          مصر: {format12hRange(item)}
                                         </span>
+                                        {converted &&
+                                          std?.timezone &&
+                                          std.timezone !== EGYPT_TIMEZONE && (
+                                            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-xs font-bold text-emerald-900">
+                                              <Globe className="w-3 h-3" />
+                                              الطالب: {converted.day}{" "}
+                                              {converted.rangeText}
+                                            </span>
+                                          )}
                                         <span className="text-xs font-bold text-stone-900">
                                           المعلم: {tch?.name || item.teacherName}
                                         </span>
@@ -3747,7 +4117,8 @@ export default function App() {
                                   {std.name}
                                 </div>
                                 <div className="text-xs text-stone-500 mt-0.5">
-                                  المعلم: {tch?.name || "غير محدد"}
+                                  المعلم: {tch?.name || "غير محدد"} • المنطقة:{" "}
+                                  {getTimezoneLabel(std.timezone)}
                                   {std.age ? ` • ${std.age}` : ""}
                                 </div>
                               </div>
@@ -3875,7 +4246,7 @@ export default function App() {
                                           <span>إلغاء</span>
                                         </button>
                                       </div>
-                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                                         <select
                                           value={recEditDurationMins}
                                           onChange={(e) =>
@@ -3911,6 +4282,19 @@ export default function App() {
                                           </option>
                                           <option value="cancelled">ملغي</option>
                                         </select>
+                                        <select
+                                          value={recEditEvaluation}
+                                          onChange={(e) =>
+                                            setRecEditEvaluation(e.target.value)
+                                          }
+                                          className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold text-[#12463a]"
+                                        >
+                                          {EVALUATION_OPTIONS.map((ev) => (
+                                            <option key={ev} value={ev}>
+                                              {ev}
+                                            </option>
+                                          ))}
+                                        </select>
                                         <input
                                           type="text"
                                           value={recEditTopic}
@@ -3938,6 +4322,9 @@ export default function App() {
                                           <span className="rounded-full bg-white border border-stone-200 px-2.5 py-0.5 text-[11px] font-semibold">
                                             {ATTENDANCE_LABELS[rec.attendance] ||
                                               "حاضر"}
+                                          </span>
+                                          <span className="rounded-full bg-amber-50 border border-amber-300 text-amber-950 px-2.5 py-0.5 text-[11px] font-bold">
+                                            تقييم: {rec.evaluation || "ممتاز"}
                                           </span>
                                           <span className="rounded-full bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-[11px] font-bold">
                                             {countsTowardsHours(rec.attendance)
@@ -3984,6 +4371,138 @@ export default function App() {
           </section>
         )}
       </main>
+    </div>
+  );
+}
+
+function StudentScheduleView({
+  student,
+  teacher,
+  schedules,
+  todayArabicName,
+  onStartZoom,
+  onStartMeet,
+}) {
+  const studentTz = student?.timezone || EGYPT_TIMEZONE;
+
+  const convertedItems = useMemo(() => {
+    return schedules.map((item) => {
+      const converted = convertEgyptScheduleToStudentZone(item, studentTz);
+      return {
+        ...item,
+        localDay: converted.day,
+        localRange: converted.rangeText,
+      };
+    });
+  }, [schedules, studentTz]);
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
+            <Calendar className="w-5 h-5 text-[#12463a]" />
+            <span>الجدول الأسبوعي للطالب: {student.name}</span>
+          </h3>
+          <p className="text-xs text-stone-500 mt-0.5 flex items-center gap-1.5">
+            <Globe className="w-3.5 h-3.5 text-amber-700" />
+            <span>المواعيد معروضة حسب توقيت الطالب: {getTimezoneLabel(studentTz)}</span>
+          </p>
+        </div>
+        <span className="inline-flex items-center rounded-full bg-[#12463a]/10 text-[#12463a] px-3 py-1 text-xs font-bold shrink-0">
+          اليوم: {todayArabicName}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {DAYS_OF_WEEK.map((dayName) => {
+          const dayLessons = convertedItems.filter(
+            (item) => item.localDay === dayName
+          );
+          const isToday = dayName === todayArabicName;
+
+          return (
+            <div
+              key={dayName}
+              className={`bg-white rounded-3xl shadow-sm border p-5 flex flex-col gap-3 ${
+                isToday
+                  ? "border-amber-400 ring-2 ring-amber-200/70"
+                  : "border-amber-900/15"
+              }`}
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-extrabold text-stone-900">
+                    {dayName}
+                  </span>
+                  {isToday && (
+                    <span className="rounded-full bg-amber-400/25 text-amber-950 border border-amber-400/50 px-2.5 py-0.5 text-[10px] font-bold">
+                      اليوم
+                    </span>
+                  )}
+                </div>
+                <span className="rounded-full bg-[#fbf9f5] border border-stone-200 px-2.5 py-0.5 text-[11px] font-bold text-stone-600">
+                  {dayLessons.length} حصص
+                </span>
+              </div>
+
+              {dayLessons.length === 0 ? (
+                <p className="text-xs text-stone-400 py-3 text-center bg-[#fbf9f5] rounded-2xl">
+                  لا توجد حصص في هذا اليوم
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {dayLessons.map((item) => {
+                    const zLink = item.zoomUrl || teacher?.zoomUrl || "";
+                    const mLink = teacher?.meetUrl || "";
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl bg-[#fbf9f5] border border-amber-900/15 p-3.5 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-extrabold text-stone-900">
+                            {item.lesson}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-900/20 px-2.5 py-0.5 text-[11px] font-bold text-[#12463a]">
+                            <Clock className="w-3 h-3 text-amber-600" />
+                            {item.localRange}
+                          </span>
+                        </div>
+                        <div className="text-xs text-stone-600">
+                          المعلم: {teacher?.name || item.teacherName || "معلم"}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {zLink && (
+                            <button
+                              type="button"
+                              onClick={() => onStartZoom(zLink)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3 py-1.5 text-xs font-bold transition"
+                            >
+                              <Video className="w-3.5 h-3.5" />
+                              <span>Zoom</span>
+                            </button>
+                          )}
+                          {mLink && (
+                            <button
+                              type="button"
+                              onClick={() => onStartMeet(mLink)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-3 py-1.5 text-xs font-bold transition"
+                            >
+                              <Video className="w-3.5 h-3.5" />
+                              <span>Meet</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -4108,6 +4627,10 @@ function ParentReportsView({
                   المعلم: {teacher.name}
                 </span>
               )}
+              <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 text-stone-700 px-3 py-1 text-xs font-semibold">
+                <Globe className="w-3.5 h-3.5" />
+                {getTimezoneLabel(student.timezone)}
+              </span>
             </div>
           </div>
 
@@ -4172,7 +4695,7 @@ function ParentReportsView({
       <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
           <FileText className="w-5 h-5 text-[#12463a]" />
-          <span>تقارير الحصص والواجبات والملاحظات</span>
+          <span>تقارير الحصص والواجبات والتقييمات</span>
         </h3>
 
         {records.length === 0 ? (
@@ -4190,9 +4713,15 @@ function ParentReportsView({
                   <span className="font-bold text-sm text-stone-900">
                     {rec.topic || "حصة متابعة"}
                   </span>
-                  <span className="rounded-full bg-white border border-stone-200 px-3 py-0.5 text-xs font-bold text-stone-800">
-                    {ATTENDANCE_LABELS[rec.attendance] || "حاضر"}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-3 py-0.5 text-xs font-bold text-amber-950">
+                      <Star className="w-3.5 h-3.5 text-amber-600" />
+                      التقييم: {rec.evaluation || "ممتاز"}
+                    </span>
+                    <span className="rounded-full bg-white border border-stone-200 px-3 py-0.5 text-xs font-bold text-stone-800">
+                      {ATTENDANCE_LABELS[rec.attendance] || "حاضر"}
+                    </span>
+                  </div>
                 </div>
                 <div className="text-xs text-stone-500">
                   التاريخ: {formatDateTimeDisplay(rec.date)} • المدة:{" "}
@@ -4257,6 +4786,10 @@ function StudentPortalView({
                   المعلم: {teacher.name}
                 </span>
               )}
+              <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 text-stone-700 px-3 py-1 text-xs font-semibold">
+                <Globe className="w-3.5 h-3.5" />
+                {getTimezoneLabel(student.timezone)}
+              </span>
             </div>
           </div>
 
@@ -4386,7 +4919,7 @@ function StudentPortalView({
       <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
           <FileText className="w-5 h-5 text-[#12463a]" />
-          <span>سجل الحصص والواجبات والتقارير</span>
+          <span>سجل الحصص والواجبات والتقييمات</span>
         </h3>
 
         {records.length === 0 ? (
@@ -4404,9 +4937,15 @@ function StudentPortalView({
                   <span className="font-bold text-sm text-stone-900">
                     {rec.topic || "حصة متابعة"}
                   </span>
-                  <span className="rounded-full bg-white border border-stone-200 px-3 py-0.5 text-xs font-bold text-stone-800">
-                    {ATTENDANCE_LABELS[rec.attendance] || "حاضر"}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-3 py-0.5 text-xs font-bold text-amber-950">
+                      <Star className="w-3.5 h-3.5 text-amber-600" />
+                      التقييم: {rec.evaluation || "ممتاز"}
+                    </span>
+                    <span className="rounded-full bg-white border border-stone-200 px-3 py-0.5 text-xs font-bold text-stone-800">
+                      {ATTENDANCE_LABELS[rec.attendance] || "حاضر"}
+                    </span>
+                  </div>
                 </div>
                 <div className="text-xs text-stone-500">
                   التاريخ: {formatDateTimeDisplay(rec.date)} • المدة:{" "}
