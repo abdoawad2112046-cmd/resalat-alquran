@@ -359,6 +359,7 @@ const INITIAL_STATE = {
   deletedTeachers: {},
   deletedStudents: {},
   deletedSchedules: {},
+  deletedRecords: {},
 };
 
 function generateCode(prefix) {
@@ -446,6 +447,10 @@ function normalizeState(raw) {
     deletedSchedules:
       raw.deletedSchedules && typeof raw.deletedSchedules === "object"
         ? raw.deletedSchedules
+        : {},
+    deletedRecords:
+      raw.deletedRecords && typeof raw.deletedRecords === "object"
+        ? raw.deletedRecords
         : {},
   };
 }
@@ -968,6 +973,10 @@ export default function App() {
             prev.deletedSchedules,
             cloudData.deletedSchedules
           );
+          const mergedDeletedRecords = mergeDeletedMaps(
+            prev.deletedRecords,
+            cloudData.deletedRecords
+          );
 
           const mergedMessages = mergeById(
             prev.messages,
@@ -1004,6 +1013,12 @@ export default function App() {
             )
           );
 
+          const mergedRecords = mergeWithTombstones(
+            prev.records,
+            cloudData.records,
+            mergedDeletedRecords
+          );
+
           const hasNewMsg = mergedMessages.some((m) => !prevMsgIds.has(m.id));
           if (silent && hasNewMsg) {
             showToast("وصلت رسالة جديدة في الشات", "info");
@@ -1013,7 +1028,7 @@ export default function App() {
             teachers: mergedTeachers,
             students: mergedStudents,
             sessions: mergeById(prev.sessions, cloudData.sessions),
-            records: mergeById(prev.records, cloudData.records),
+            records: mergedRecords,
             notifications: mergeById(prev.notifications, cloudData.notifications),
             schedules: mergedSchedules,
             messages: mergedMessages,
@@ -1026,6 +1041,7 @@ export default function App() {
             deletedTeachers: mergedDeletedTeachers,
             deletedStudents: mergedDeletedStudents,
             deletedSchedules: mergedDeletedSchedules,
+            deletedRecords: mergedDeletedRecords,
           };
         });
       }
@@ -1265,6 +1281,20 @@ export default function App() {
 
   const getTeacherMinutesTotal = (teacherId) =>
     getTeacherMinutesForMonth(teacherId, currentMonthKey);
+
+  const getStudentMinutesForMonth = (
+    studentId,
+    monthKey = currentMonthKey
+  ) => {
+    return state.records
+      .filter((r) => {
+        if (r.studentId !== studentId) return false;
+        if (isLiveMeetingRecord(r)) return false;
+        if (!countsTowardsHours(r.attendance)) return false;
+        return getMonthKeyFromDate(r.date || r.createdAt) === monthKey;
+      })
+      .reduce((acc, r) => acc + (Number(r.durationMins) || 0), 0);
+  };
 
   const handleArchiveMonth = (targetMonthKey = archiveMonthKey) => {
     if (!targetMonthKey) return;
@@ -1672,6 +1702,7 @@ export default function App() {
     e.preventDefault();
     const cleanMins = Math.max(0, Number(recEditDurationMins) || 0);
     const countedMins = countsTowardsHours(recEditAttendance) ? cleanMins : 0;
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       records: prev.records.map((r) =>
@@ -1685,6 +1716,7 @@ export default function App() {
               homework: recEditHomework.trim(),
               review: recEditReview.trim(),
               notes: recEditNotes.trim(),
+              updatedAt: nowIso,
             }
           : r
       ),
@@ -1693,17 +1725,34 @@ export default function App() {
     showToast("تم تعديل السجل وتقييم الطالب بنجاح", "success");
   };
 
-  const handleDeleteRecord = (recordId) => {
-    setState((prev) => {
-      const next = {
-        ...prev,
-        records: prev.records.filter((r) => r.id !== recordId),
-      };
-      saveCloudState(next).catch(() => {});
-      return next;
-    });
+  const handleDeleteRecord = async (recordId) => {
+    const nowIso = new Date().toISOString();
+    const currentState = stateRef.current;
+    const nextState = {
+      ...currentState,
+      records: (currentState.records || []).filter((r) => r.id !== recordId),
+      deletedRecords: {
+        ...(currentState.deletedRecords || {}),
+        [recordId]: nowIso,
+      },
+    };
+
+    savingLockRef.current = true;
+    setState(nextState);
     if (editingRecordId === recordId) setEditingRecordId(null);
-    showToast("تم حذف التقرير وإزالته من عند الطالب فوراً", "info");
+
+    try {
+      await saveCloudState(nextState);
+      setCloudStatus("online");
+      showToast("تم حذف التقرير نهائياً من عند المعلم والطالب", "info");
+    } catch {
+      setCloudStatus("local");
+      showToast("تم الحذف محلياً وسيُزامن مع السحابة تلقائياً", "warning");
+    } finally {
+      setTimeout(() => {
+        savingLockRef.current = false;
+      }, 600);
+    }
   };
 
   // Logins
@@ -2002,9 +2051,12 @@ export default function App() {
     };
 
     setState((prev) => {
+      const nextDeleted = { ...(prev.deletedRecords || {}) };
+      delete nextDeleted[newRecord.id];
       const next = {
         ...prev,
         records: [newRecord, ...prev.records],
+        deletedRecords: nextDeleted,
       };
       saveCloudState(next).catch(() => {});
       return next;
@@ -4662,12 +4714,19 @@ export default function App() {
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
                       <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
                         <GraduationCap className="w-5 h-5 text-amber-700" />
-                        <span>الطلاب</span>
+                        <span>
+                          الطلاب وساعات الشهر الحالي (
+                          {formatMonthKeyArabic(currentMonthKey)})
+                        </span>
                       </h3>
                       <div className="space-y-3">
                         {filteredStudents.map((std) => {
                           const tch = getTeacherById(std.teacherId);
                           const siblingsCount = getFamilySiblings(std).length;
+                          const studentMins = getStudentMinutesForMonth(
+                            std.id,
+                            currentMonthKey
+                          );
                           return (
                             <div
                               key={std.id}
@@ -4677,6 +4736,11 @@ export default function App() {
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-bold text-stone-900">
                                     {std.name}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-white border border-amber-900/20 px-2.5 py-0.5 text-xs font-bold text-[#12463a]">
+                                    <Clock className="w-3 h-3 text-amber-600" />
+                                    {(studentMins / 60).toFixed(1)} ساعة (
+                                    {studentMins} د)
                                   </span>
                                   {siblingsCount > 1 && (
                                     <span className="rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold">
