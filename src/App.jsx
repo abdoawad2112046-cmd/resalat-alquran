@@ -741,6 +741,8 @@ export default function App() {
   const [teacherCodeInput, setTeacherCodeInput] = useState("");
   const [loggedInTeacherId, setLoggedInTeacherId] = useState(null);
   const [teacherTab, setTeacherTab] = useState("overview");
+  const [teacherReportsStudentFilter, setTeacherReportsStudentFilter] =
+    useState("ALL");
 
   const [adminTab, setAdminTab] = useState("dashboard");
   const [adminRecordsOpen, setAdminRecordsOpen] = useState(false);
@@ -770,7 +772,7 @@ export default function App() {
   const [studentTeacherId, setStudentTeacherId] = useState("");
   const [studentZoom, setStudentZoom] = useState("");
   const [studentZoomCustom, setStudentZoomCustom] = useState(false);
-  const [studentFamilyMode, setStudentFamilyMode] = useState("new"); // "new" | "sibling" | "custom"
+  const [studentFamilyMode, setStudentFamilyMode] = useState("new");
   const [siblingStudentId, setSiblingStudentId] = useState("");
   const [customFamilyParentCode, setCustomFamilyParentCode] = useState("");
   const [editingStudentCode, setEditingStudentCode] = useState("");
@@ -785,6 +787,7 @@ export default function App() {
   const [recEditEvaluation, setRecEditEvaluation] = useState("ممتاز");
   const [recEditTopic, setRecEditTopic] = useState("");
   const [recEditHomework, setRecEditHomework] = useState("");
+  const [recEditReview, setRecEditReview] = useState("");
   const [recEditNotes, setRecEditNotes] = useState("");
   const [adminRecordFilter, setAdminRecordFilter] = useState("");
 
@@ -827,13 +830,13 @@ export default function App() {
   const [sessionStudentId, setSessionStudentId] = useState("");
   const [sessionDateTime, setSessionDateTime] = useState("");
   const [sessionDurationMins, setSessionDurationMins] = useState(30);
-  const [sessionTopic, setSessionTopic] = useState("");
   const [sessionHomework, setSessionHomework] = useState("");
+  const [sessionReview, setSessionReview] = useState("");
   const [sessionAttendance, setSessionAttendance] = useState("present");
   const [sessionEvaluation, setSessionEvaluation] = useState("ممتاز");
   const [sessionNotes, setSessionNotes] = useState("");
 
-  // Active live session tracker (opening link only, no hours calculation)
+  // Active live session tracker
   const [liveSession, setLiveSession] = useState(null);
   const [nowTick, setNowTick] = useState(Date.now());
   const notifiedKeysRef = useRef(new Set());
@@ -1657,6 +1660,7 @@ export default function App() {
     setRecEditEvaluation(rec.evaluation || "ممتاز");
     setRecEditTopic(rec.topic || "");
     setRecEditHomework(rec.homework || "");
+    setRecEditReview(rec.review || "");
     setRecEditNotes(rec.notes || "");
   };
 
@@ -1679,6 +1683,7 @@ export default function App() {
               evaluation: recEditEvaluation || "ممتاز",
               topic: recEditTopic.trim() || "حصة متابعة",
               homework: recEditHomework.trim(),
+              review: recEditReview.trim(),
               notes: recEditNotes.trim(),
             }
           : r
@@ -1689,12 +1694,16 @@ export default function App() {
   };
 
   const handleDeleteRecord = (recordId) => {
-    setState((prev) => ({
-      ...prev,
-      records: prev.records.filter((r) => r.id !== recordId),
-    }));
+    setState((prev) => {
+      const next = {
+        ...prev,
+        records: prev.records.filter((r) => r.id !== recordId),
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
     if (editingRecordId === recordId) setEditingRecordId(null);
-    showToast("تم حذف سجل الحصة وتحديث عدد الساعات", "info");
+    showToast("تم حذف التقرير وإزالته من عند الطالب فوراً", "info");
   };
 
   // Logins
@@ -1705,6 +1714,7 @@ export default function App() {
     if (found) {
       setLoggedInTeacherId(found.id);
       setTeacherTab("overview");
+      setTeacherReportsStudentFilter("ALL");
       setAuthError("");
       const firstStudent = state.students.find((s) => s.teacherId === found.id);
       if (firstStudent) {
@@ -1791,7 +1801,7 @@ export default function App() {
     }
   };
 
-  // Admin schedule CRUD (يُضاف بتوقيت مصر)
+  // Admin schedule CRUD
   const handleAdminAddScheduleLesson = (e) => {
     e.preventDefault();
     const targetTeacherId = adminScheduleTeacherId || state.teachers[0]?.id || "";
@@ -1871,7 +1881,7 @@ export default function App() {
     showToast("تم حذف الموعد من الجدول", "info");
   };
 
-  // Zoom / Meet session (فتح فقط بدون أي احتساب للدقائق)
+  // Zoom / Meet session
   const startMeetingSession = ({
     actorRole,
     teacherId,
@@ -1968,6 +1978,7 @@ export default function App() {
 
     const mins = Math.max(0, Number(sessionDurationMins) || 0);
     const countedMins = countsTowardsHours(sessionAttendance) ? mins : 0;
+    const nowIso = new Date().toISOString();
 
     const newRecord = {
       id: `rec_${Date.now()}`,
@@ -1978,23 +1989,29 @@ export default function App() {
       studentName: std.name,
       date: sessionDateTime
         ? new Date(sessionDateTime).toISOString()
-        : new Date().toISOString(),
+        : nowIso,
       durationMins: countedMins,
       attendance: sessionAttendance,
       evaluation: sessionEvaluation || "ممتاز",
-      topic: sessionTopic.trim() || "متابعة حفظ ومراجعة",
+      topic: sessionHomework.trim(),
       homework: sessionHomework.trim(),
+      review: sessionReview.trim(),
       notes: sessionNotes.trim(),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
-    setState((prev) => ({
-      ...prev,
-      records: [newRecord, ...prev.records],
-    }));
+    setState((prev) => {
+      const next = {
+        ...prev,
+        records: [newRecord, ...prev.records],
+      };
+      saveCloudState(next).catch(() => {});
+      return next;
+    });
 
-    setSessionTopic("");
     setSessionHomework("");
+    setSessionReview("");
     setSessionNotes("");
     showToast(`تم حفظ تقرير الحصة وتقييم الطالب (${std.name})`, "success");
   };
@@ -2022,11 +2039,10 @@ export default function App() {
       `• المعلم: ${tch?.name || "غير محدد"}`,
       `• إجمالي الحصص: ${stdRecords.length} | حضور: ${presentCount} | غياب: ${absentCount}`,
       `• إجمالي مدة الحصص المحتسبة: ${formatDuration(totalMins)}`,
-      latest
-        ? `• آخر حصة: ${latest.topic || "متابعة"} (${formatDateTimeDisplay(latest.date)})`
-        : "",
+      latest ? `• آخر تقرير: ${formatDateTimeDisplay(latest.date)}` : "",
       latest?.evaluation ? `• تقييم الطالب: ${latest.evaluation}` : "",
       latest?.homework ? `• الواجب المطلوب: ${latest.homework}` : "",
+      latest?.review ? `• المراجعة المطلوبة: ${latest.review}` : "",
       latest?.notes ? `• ملاحظات المعلم: ${latest.notes}` : "",
     ]
       .filter(Boolean)
@@ -2093,7 +2109,8 @@ export default function App() {
       (r) =>
         (r.teacherName || "").toLowerCase().includes(q) ||
         (r.studentName || "").toLowerCase().includes(q) ||
-        (r.topic || "").toLowerCase().includes(q)
+        (r.homework || "").toLowerCase().includes(q) ||
+        (r.review || "").toLowerCase().includes(q)
     );
   }, [state.records, adminRecordFilter]);
 
@@ -2101,6 +2118,32 @@ export default function App() {
     () => state.teachers.find((t) => t.id === loggedInTeacherId) || null,
     [state.teachers, loggedInTeacherId]
   );
+
+  const teacherStudents = useMemo(
+    () =>
+      loggedInTeacher
+        ? state.students.filter((s) => s.teacherId === loggedInTeacher.id)
+        : [],
+    [state.students, loggedInTeacher]
+  );
+
+  const teacherSentReports = useMemo(() => {
+    if (!loggedInTeacher) return [];
+    return state.records.filter((r) => {
+      if (isLiveMeetingRecord(r)) return false;
+      const belongsToTeacher =
+        r.teacherId === loggedInTeacher.id ||
+        teacherStudents.some((s) => s.id === r.studentId);
+      if (!belongsToTeacher) return false;
+      if (teacherReportsStudentFilter === "ALL") return true;
+      return r.studentId === teacherReportsStudentFilter;
+    });
+  }, [
+    state.records,
+    loggedInTeacher,
+    teacherStudents,
+    teacherReportsStudentFilter,
+  ]);
 
   const loggedInStudent = useMemo(
     () => state.students.find((s) => s.id === loggedInStudentId) || null,
@@ -3016,12 +3059,7 @@ export default function App() {
                         الطلاب التابعون للمعلم
                       </div>
                       <div className="text-base font-bold text-stone-900 mt-1">
-                        {
-                          state.students.filter(
-                            (s) => s.teacherId === loggedInTeacher.id
-                          ).length
-                        }{" "}
-                        طالب
+                        {teacherStudents.length} طالب
                       </div>
                     </div>
                   </div>
@@ -3172,35 +3210,47 @@ export default function App() {
                         <span>الطلاب التابعون لك</span>
                       </h3>
 
-                      {state.students.filter(
-                        (s) => s.teacherId === loggedInTeacher.id
-                      ).length === 0 ? (
+                      {teacherStudents.length === 0 ? (
                         <p className="text-sm text-stone-500 bg-[#fbf9f5] rounded-2xl p-4 border border-stone-200/70">
                           لا يوجد طلاب مسجلون تحت حسابك حالياً.
                         </p>
                       ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {state.students
-                            .filter((s) => s.teacherId === loggedInTeacher.id)
-                            .map((std) => {
-                              const zLink =
-                                getStudentZoomLink(std) ||
-                                loggedInTeacher.zoomUrl;
-                              const mLink = loggedInTeacher.meetUrl;
-                              return (
-                                <div
-                                  key={std.id}
-                                  className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 flex flex-col justify-between gap-3"
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="font-bold text-stone-900">
-                                      {std.name}
-                                    </span>
-                                    <span className="text-[11px] text-stone-600 bg-white border border-stone-200 rounded-lg px-2.5 py-0.5">
-                                      {getTimezoneLabel(std.timezone)}
-                                    </span>
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-200/70">
+                          {teacherStudents.map((std) => {
+                            const zLink =
+                              getStudentZoomLink(std) || loggedInTeacher.zoomUrl;
+                            const mLink = loggedInTeacher.meetUrl;
+                            return (
+                              <div
+                                key={std.id}
+                                className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 flex flex-col justify-between gap-3"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-stone-900">
+                                    {std.name}
+                                  </span>
+                                  <span className="text-[11px] text-stone-600 bg-white border border-stone-200 rounded-lg px-2.5 py-0.5">
+                                    {getTimezoneLabel(std.timezone)}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-200/70">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      startMeetingSession({
+                                        actorRole: "teacher",
+                                        teacherId: loggedInTeacher.id,
+                                        studentId: std.id,
+                                        meetingUrl: zLink,
+                                        platformName: "Zoom",
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3 py-2 text-xs font-bold transition"
+                                  >
+                                    <Video className="w-3.5 h-3.5" />
+                                    <span>Zoom</span>
+                                  </button>
+                                  {mLink && (
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -3208,45 +3258,28 @@ export default function App() {
                                           actorRole: "teacher",
                                           teacherId: loggedInTeacher.id,
                                           studentId: std.id,
-                                          meetingUrl: zLink,
-                                          platformName: "Zoom",
+                                          meetingUrl: mLink,
+                                          platformName: "Google Meet",
                                         })
                                       }
-                                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#12463a] hover:bg-[#0b342b] text-white px-3 py-2 text-xs font-bold transition"
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-3 py-2 text-xs font-bold transition"
                                     >
                                       <Video className="w-3.5 h-3.5" />
-                                      <span>Zoom</span>
+                                      <span>Meet</span>
                                     </button>
-                                    {mLink && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          startMeetingSession({
-                                            actorRole: "teacher",
-                                            teacherId: loggedInTeacher.id,
-                                            studentId: std.id,
-                                            meetingUrl: mLink,
-                                            platformName: "Google Meet",
-                                          })
-                                        }
-                                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-[#0b342b] px-3 py-2 text-xs font-bold transition"
-                                      >
-                                        <Video className="w-3.5 h-3.5" />
-                                        <span>Meet</span>
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => handleShareReport(std)}
-                                      className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-stone-100 border border-stone-300 text-stone-700 px-3 py-2 text-xs font-bold transition"
-                                    >
-                                      <Share2 className="w-3.5 h-3.5" />
-                                      <span>مشاركة التقرير</span>
-                                    </button>
-                                  </div>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleShareReport(std)}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-stone-100 border border-stone-300 text-stone-700 px-3 py-2 text-xs font-bold transition"
+                                  >
+                                    <Share2 className="w-3.5 h-3.5" />
+                                    <span>مشاركة التقرير</span>
+                                  </button>
                                 </div>
-                              );
-                            })}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -3273,13 +3306,11 @@ export default function App() {
                             className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm"
                           >
                             <option value="">حصة عامة / جميع طلابي</option>
-                            {state.students
-                              .filter((s) => s.teacherId === loggedInTeacher.id)
-                              .map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.name}
-                                </option>
-                              ))}
+                            {teacherStudents.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
                           </select>
                         </div>
 
@@ -3325,15 +3356,11 @@ export default function App() {
                               className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
                             >
                               <option value="">اختر طالباً</option>
-                              {state.students
-                                .filter(
-                                  (s) => s.teacherId === loggedInTeacher.id
-                                )
-                                .map((s) => (
-                                  <option key={s.id} value={s.id}>
-                                    {s.name}
-                                  </option>
-                                ))}
+                              {teacherStudents.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name}
+                                </option>
+                              ))}
                             </select>
                           </div>
 
@@ -3365,7 +3392,7 @@ export default function App() {
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="block text-xs font-bold text-stone-700 mb-1">
                               تقييم الطالب
@@ -3403,19 +3430,6 @@ export default function App() {
                               ))}
                             </select>
                           </div>
-
-                          <div>
-                            <label className="block text-xs font-bold text-stone-700 mb-1">
-                              موضوع الحصة / السورة
-                            </label>
-                            <input
-                              type="text"
-                              value={sessionTopic}
-                              onChange={(e) => setSessionTopic(e.target.value)}
-                              placeholder="مثال: سورة الملك (1 - 10)"
-                              className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3 py-2.5 text-sm"
-                            />
-                          </div>
                         </div>
 
                         <div>
@@ -3427,8 +3441,21 @@ export default function App() {
                             required
                             value={sessionHomework}
                             onChange={(e) => setSessionHomework(e.target.value)}
-                            placeholder="مثال: حفظ الوجه الثاني + مراجعة (إلزامي لرفع التقرير)"
+                            placeholder="مثال: حفظ الوجه الثاني (إلزامي لرفع التقرير)"
                             className="w-full rounded-xl border border-amber-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-stone-700 mb-1">
+                            المراجعة المطلوبة
+                          </label>
+                          <input
+                            type="text"
+                            value={sessionReview}
+                            onChange={(e) => setSessionReview(e.target.value)}
+                            placeholder="مثال: مراجعة سورة الملك كاملة"
+                            className="w-full rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#12463a]"
                           />
                         </div>
 
@@ -3452,6 +3479,117 @@ export default function App() {
                           حفظ السجل والتقرير
                         </button>
                       </form>
+                    </div>
+
+                    {/* التقارير الخاصة بالطلاب عند المعلم */}
+                    <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-stone-100 pb-4">
+                        <div>
+                          <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
+                            <FileText className="w-5 h-5 text-[#12463a]" />
+                            <span>التقارير الخاصة بالطلاب</span>
+                            <span className="rounded-full bg-[#fbf9f5] border border-stone-200 px-2.5 py-0.5 text-xs font-bold text-[#12463a]">
+                              {teacherSentReports.length}
+                            </span>
+                          </h3>
+                          <p className="text-xs text-stone-500 mt-0.5">
+                            اختر الطالب لعرض تقاريره المرسلة، ويمكنك حذف أي تقرير أُرسل بالخطأ.
+                          </p>
+                        </div>
+
+                        <select
+                          value={teacherReportsStudentFilter}
+                          onChange={(e) =>
+                            setTeacherReportsStudentFilter(e.target.value)
+                          }
+                          className="rounded-xl border border-stone-300 bg-[#fbf9f5] px-3.5 py-2 text-xs font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#12463a]"
+                        >
+                          <option value="ALL">جميع الطلاب</option>
+                          {teacherStudents.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {teacherSentReports.length === 0 ? (
+                        <p className="text-sm text-stone-500 bg-[#fbf9f5] rounded-2xl p-4 text-center">
+                          لا توجد تقارير مرسلة للطالب المختار حالياً.
+                        </p>
+                      ) : (
+                        <div className="space-y-3">
+                          {teacherSentReports.map((rec) => {
+                            const stdObj = getStudentById(rec.studentId);
+                            return (
+                              <div
+                                key={rec.id}
+                                className="rounded-2xl border border-amber-900/15 bg-[#fbf9f5] p-4 space-y-2.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-extrabold text-sm text-stone-900">
+                                      {stdObj?.name || rec.studentName || "طالب"}
+                                    </span>
+                                    <span className="rounded-full bg-white border border-stone-200 px-2.5 py-0.5 text-xs font-bold text-stone-700">
+                                      {ATTENDANCE_LABELS[rec.attendance] || "حاضر"}
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-2.5 py-0.5 text-xs font-bold text-amber-950">
+                                      <Star className="w-3 h-3 text-amber-600" />
+                                      {rec.evaluation || "ممتاز"}
+                                    </span>
+                                    <span className="rounded-full bg-[#12463a]/10 text-[#12463a] px-2.5 py-0.5 text-xs font-bold">
+                                      {countsTowardsHours(rec.attendance)
+                                        ? formatDuration(rec.durationMins)
+                                        : "0 دقيقة"}
+                                    </span>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteRecord(rec.id)}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold transition"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>حذف التقرير</span>
+                                  </button>
+                                </div>
+
+                                <div className="text-xs text-stone-500">
+                                  {formatDateTimeDisplay(rec.date)}
+                                </div>
+
+                                {rec.homework && (
+                                  <div className="text-xs text-stone-800 bg-white rounded-xl p-2.5 border border-stone-200/70">
+                                    <span className="font-bold text-[#12463a]">
+                                      الواجب المطلوب:{" "}
+                                    </span>
+                                    {rec.homework}
+                                  </div>
+                                )}
+
+                                {rec.review && (
+                                  <div className="text-xs text-stone-800 bg-white rounded-xl p-2.5 border border-stone-200/70">
+                                    <span className="font-bold text-amber-900">
+                                      المراجعة المطلوبة:{" "}
+                                    </span>
+                                    {rec.review}
+                                  </div>
+                                )}
+
+                                {rec.notes && (
+                                  <div className="text-xs text-stone-600">
+                                    <span className="font-semibold">
+                                      ملاحظات:{" "}
+                                    </span>
+                                    {rec.notes}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </>
                 )}
@@ -3992,7 +4130,7 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Monthly Archive (Collapsible) */}
+                    {/* Monthly Archive */}
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
                       <button
                         type="button"
@@ -4604,7 +4742,7 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Admin Records & Hours Management (Collapsible by Arrow) */}
+                    {/* Admin Records & Hours Management */}
                     <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
                       <button
                         type="button"
@@ -4676,7 +4814,7 @@ export default function App() {
                                           <span>إلغاء</span>
                                         </button>
                                       </div>
-                                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                         <select
                                           value={recEditDurationMins}
                                           onChange={(e) =>
@@ -4725,12 +4863,24 @@ export default function App() {
                                             </option>
                                           ))}
                                         </select>
+                                      </div>
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                         <input
                                           type="text"
-                                          value={recEditTopic}
+                                          value={recEditHomework}
                                           onChange={(e) =>
-                                            setRecEditTopic(e.target.value)
+                                            setRecEditHomework(e.target.value)
                                           }
+                                          placeholder="الواجب المطلوب"
+                                          className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                                        />
+                                        <input
+                                          type="text"
+                                          value={recEditReview}
+                                          onChange={(e) =>
+                                            setRecEditReview(e.target.value)
+                                          }
+                                          placeholder="المراجعة المطلوبة"
                                           className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
                                         />
                                       </div>
@@ -4766,6 +4916,16 @@ export default function App() {
                                           المعلم: {tchName} •{" "}
                                           {formatDateTimeDisplay(rec.date)}
                                         </div>
+                                        {rec.homework && (
+                                          <div className="text-stone-700">
+                                            الواجب: {rec.homework}
+                                          </div>
+                                        )}
+                                        {rec.review && (
+                                          <div className="text-stone-700">
+                                            المراجعة: {rec.review}
+                                          </div>
+                                        )}
                                       </div>
                                       <div className="flex items-center gap-2">
                                         <button
@@ -5128,7 +5288,7 @@ function ParentReportsView({
       <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
           <FileText className="w-5 h-5 text-[#12463a]" />
-          <span>تقارير الحصص والواجبات والتقييمات</span>
+          <span>تقارير الحصص والواجبات والمراجعة والتقييمات</span>
         </h3>
 
         {records.length === 0 ? (
@@ -5144,7 +5304,7 @@ function ParentReportsView({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-sm text-stone-900">
-                    {rec.topic || "حصة متابعة"}
+                    {formatDateTimeDisplay(rec.date)}
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-3 py-0.5 text-xs font-bold text-amber-950">
@@ -5157,15 +5317,25 @@ function ParentReportsView({
                   </div>
                 </div>
                 <div className="text-xs text-stone-500">
-                  التاريخ: {formatDateTimeDisplay(rec.date)} • المدة:{" "}
+                  المدة:{" "}
                   {countsTowardsHours(rec.attendance)
                     ? formatDuration(rec.durationMins)
                     : "0 دقيقة (لا تُحتسب)"}
                 </div>
                 {rec.homework && (
                   <div className="text-xs text-stone-800 bg-white rounded-xl p-2.5 border border-stone-200/70">
-                    <span className="font-bold text-[#12463a]">الواجب: </span>
+                    <span className="font-bold text-[#12463a]">
+                      الواجب المطلوب:{" "}
+                    </span>
                     {rec.homework}
+                  </div>
+                )}
+                {rec.review && (
+                  <div className="text-xs text-stone-800 bg-white rounded-xl p-2.5 border border-stone-200/70">
+                    <span className="font-bold text-amber-900">
+                      المراجعة المطلوبة:{" "}
+                    </span>
+                    {rec.review}
                   </div>
                 )}
                 {rec.notes && (
@@ -5352,7 +5522,7 @@ function StudentPortalView({
       <div className="bg-white rounded-3xl shadow-sm border border-amber-900/15 p-6 space-y-4">
         <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
           <FileText className="w-5 h-5 text-[#12463a]" />
-          <span>سجل الحصص والواجبات والتقييمات</span>
+          <span>سجل الحصص والواجبات والمراجعة والتقييمات</span>
         </h3>
 
         {records.length === 0 ? (
@@ -5368,7 +5538,7 @@ function StudentPortalView({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-sm text-stone-900">
-                    {rec.topic || "حصة متابعة"}
+                    {formatDateTimeDisplay(rec.date)}
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-3 py-0.5 text-xs font-bold text-amber-950">
@@ -5381,15 +5551,25 @@ function StudentPortalView({
                   </div>
                 </div>
                 <div className="text-xs text-stone-500">
-                  التاريخ: {formatDateTimeDisplay(rec.date)} • المدة:{" "}
+                  المدة:{" "}
                   {countsTowardsHours(rec.attendance)
                     ? formatDuration(rec.durationMins)
                     : "0 دقيقة (لا تُحتسب)"}
                 </div>
                 {rec.homework && (
                   <div className="text-xs text-stone-800 bg-white rounded-xl p-2.5 border border-stone-200/70">
-                    <span className="font-bold text-[#12463a]">الواجب: </span>
+                    <span className="font-bold text-[#12463a]">
+                      الواجب المطلوب:{" "}
+                    </span>
                     {rec.homework}
+                  </div>
+                )}
+                {rec.review && (
+                  <div className="text-xs text-stone-800 bg-white rounded-xl p-2.5 border border-stone-200/70">
+                    <span className="font-bold text-amber-900">
+                      المراجعة المطلوبة:{" "}
+                    </span>
+                    {rec.review}
                   </div>
                 )}
                 {rec.notes && (
